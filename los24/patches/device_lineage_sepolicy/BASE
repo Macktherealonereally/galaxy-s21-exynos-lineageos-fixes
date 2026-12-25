@@ -1,0 +1,4 @@
+repo: https://github.com/LineageOS/android_device_lineage_sepolicy
+path: device/lineage/sepolicy
+base commit: d6071a6cf321eb14fbab96b9c2910ea5eccb5baa
+result tree: c7e4678e531c61ff01ab6a5ff1bcffd05a24282c

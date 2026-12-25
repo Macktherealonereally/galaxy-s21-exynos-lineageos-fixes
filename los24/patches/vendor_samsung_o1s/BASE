@@ -1,0 +1,4 @@
+repo: https://github.com/Macktherealonereally/proprietary_vendor_samsung_o1s
+path: vendor/samsung/o1s
+base commit: b5bc7445aad7040b8e9e580afc77315c77e79583
+result tree: eaf68a8137c75ce9fd259cc4572a3827f0386fee

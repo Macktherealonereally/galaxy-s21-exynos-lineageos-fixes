@@ -1,0 +1,34 @@
+From bb2cc1d084936c9d57a5f746aec97804e67fba8a Mon Sep 17 00:00:00 2001
+From: Atakan <ata.kaner03@gmail.com>
+Date: Wed, 17 Jun 2026 06:08:52 +0300
+Subject: [PATCH 2/2] interfaces: Bump health to version 3
+
+Change-Id: I4fa1e90e496f6fa4c05071b72361c3859bc48a8b
+---
+ compatibility_matrices/compatibility_matrix.lineage.xml | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/compatibility_matrices/compatibility_matrix.lineage.xml b/compatibility_matrices/compatibility_matrix.lineage.xml
+index 4a96271522fd25b8eb756d68f4769fe8a0ad8218..64af4a7d732929604c6e9cc53d0aab198f114a7e 100644
+--- a/compatibility_matrices/compatibility_matrix.lineage.xml
++++ b/compatibility_matrices/compatibility_matrix.lineage.xml
+@@ -24,7 +24,7 @@
+     <!-- Charging -->
+     <hal format="aidl" optional="true">
+         <name>vendor.lineage.health</name>
+-        <version>1-2</version>
++        <version>1-3</version>
+         <interface>
+             <name>IChargingControl</name>
+             <instance>default</instance>
+@@ -33,6 +33,10 @@
+             <name>IFastCharge</name>
+             <instance>default</instance>
+         </interface>
++        <interface>
++            <name>IWirelessFastCharge</name>
++            <instance>default</instance>
++        </interface>
+     </hal>
+     <hal format="aidl" optional="true">
+         <name>vendor.lineage.powershare</name>

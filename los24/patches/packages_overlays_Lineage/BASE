@@ -1,0 +1,4 @@
+repo: https://github.com/LineageOS/android_packages_overlays_Lineage
+path: packages/overlays/Lineage
+base commit: 9e5784b30e406feca0b424ce2adda39adacc1612
+result tree: fe54f22160143d38e94548dd00dddf9cf5b3189a

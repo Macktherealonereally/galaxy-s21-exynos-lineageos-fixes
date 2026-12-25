@@ -1,0 +1,115 @@
+From 417ef5b1db5dd337ffb9432e3bee062042a267c1 Mon Sep 17 00:00:00 2001
+From: Mst8981 <unformed8981@gmail.com>
+Date: Thu, 8 Sep 2022 15:11:41 +0200
+Subject: [PATCH 5/5] common: Add SBWC decompressor HAL
+
+Change-Id: Icf9ff7bb4c8458b5be1a4b410ca4bb2882b4f4b5
+Co-Authored-By: Josip Kelecic <kelecicj@gmail.com>
+
+(cherry-picked from exy2100/android_device_samsung_slsi_sepolicy 129e8c7acf; file_contexts anchor re-placed for 24.0)
+
+Change-Id: I3a799aad6767d40941dff06f24e84cd1cee84f21
+---
+ common/vendor/file_contexts                   |  1 +
+ .../vendor/hal_vendor_sbwcdecomp_default.te   | 24 +++++++++++++++++++
+ common/vendor/hwservice.te                    |  1 +
+ common/vendor/hwservice_contexts              |  1 +
+ common/vendor/mediaserver.te                  |  4 ++++
+ common/vendor/surfaceflinger.te               |  4 ++++
+ common/vendor/system_server.te                |  3 +++
+ 7 files changed, 38 insertions(+)
+ create mode 100644 common/vendor/hal_vendor_sbwcdecomp_default.te
+ create mode 100644 common/vendor/mediaserver.te
+ create mode 100644 common/vendor/surfaceflinger.te
+
+diff --git a/common/vendor/file_contexts b/common/vendor/file_contexts
+index 7be24d855d5d8a13d4984e080fb0d7e2905b2e2f..602174e517cba35121a877a86e73a68d0d9cbbf3 100644
+--- a/common/vendor/file_contexts
++++ b/common/vendor/file_contexts
+@@ -212,6 +212,7 @@
+ /(vendor|system/vendor)/bin/hw/vendor\.samsung\.hardware\.spen-service                            u:object_r:hal_samsung_spen_default_exec:s0
+ /(vendor|system/vendor)/bin/hw/vendor\.samsung_slsi\.hardware\.configstore@[0-9]\.[0-9]-service   u:object_r:hal_vendor_configstore_default_exec:s0
+ /(vendor|system/vendor)/bin/hw/vendor\.samsung_slsi\.hardware\.eden_runtime@[0-9]\.[0-9]-service  u:object_r:hal_vendor_eden_runtime_default_exec:s0
++/(vendor|system/vendor)/bin/hw/vendor\.samsung_slsi\.hardware\.SbwcDecompService@[0-9]\.[0-9]-service     u:object_r:hal_vendor_sbwcdecomp_default_exec:s0
+ /(vendor|system/vendor)/bin/hw/vendor\.samsung_slsi\.hardware\.ExynosHWCServiceTW@[0-9]\.[0-9]-service    u:object_r:hal_vendor_hwcservice_default_exec:s0
+ /(vendor|system/vendor)/bin/hw/vendor\.samsung_slsi\.hardware\.tetheroffload@[0-9]\.[0-9]-service                  u:object_r:hal_tetheroffload_default_exec:s0
+ 
+diff --git a/common/vendor/hal_vendor_sbwcdecomp_default.te b/common/vendor/hal_vendor_sbwcdecomp_default.te
+new file mode 100644
+index 0000000000000000000000000000000000000000..780f501ce125a08f8faf8420a6828342b2da1424
+--- /dev/null
++++ b/common/vendor/hal_vendor_sbwcdecomp_default.te
+@@ -0,0 +1,24 @@
++# hal_vendor_sbwcdecomp_default.te
++
++type hal_vendor_sbwcdecomp_default, domain;
++type hal_vendor_sbwcdecomp_default_exec, exec_type, vendor_file_type, file_type;
++
++init_daemon_domain(hal_vendor_sbwcdecomp_default)
++hal_client_domain(hal_vendor_sbwcdecomp_default, hal_allocator)
++
++allow hal_vendor_sbwcdecomp_default hwservicemanager:binder { transfer call };
++allow hal_vendor_sbwcdecomp_default hidl_base_hwservice:hwservice_manager add;
++allow hal_vendor_sbwcdecomp_default hidl_allocator_hwservice:hwservice_manager find;
++allow hal_vendor_sbwcdecomp_default hal_vendor_sbwcdecomp_hwservice:hwservice_manager { find add };
++allow hal_vendor_sbwcdecomp_default video_device:chr_file { read write open getattr ioctl map };
++allow hal_vendor_sbwcdecomp_default hal_graphics_allocator_default:fd use;
++allow hal_vendor_sbwcdecomp_default surfaceflinger:fd use;
++allow hal_vendor_sbwcdecomp_default surfaceflinger:fifo_file { read write };
++
++allow hal_vendor_sbwcdecomp_default graphics_device:dir { search };
++allow hal_vendor_sbwcdecomp_default graphics_device:chr_file { open read write ioctl };
++allow hal_vendor_sbwcdecomp_default ion_device:dir { search };
++allow hal_vendor_sbwcdecomp_default ion_device:chr_file { open read write ioctl };
++
++allow { appdomain -isolated_app_all } hal_vendor_sbwcdecomp_hwservice:hwservice_manager find;
++allow { appdomain -isolated_app_all } hal_vendor_sbwcdecomp_default:binder call;
+diff --git a/common/vendor/hwservice.te b/common/vendor/hwservice.te
+index c5c145f7c9e1ae4d15833362b1f8aaf81b21919f..63c8bc1930cca70b490c58f81eea730c2445e597 100644
+--- a/common/vendor/hwservice.te
++++ b/common/vendor/hwservice.te
+@@ -4,3 +4,4 @@ type hal_vendor_fingerprint_hwservice, hwservice_manager_type;
+ type hal_vendor_configstore_hwservice, hwservice_manager_type;
+ type hal_vendor_surfaceflinger_hwservice, hwservice_manager_type;
+ type hal_vendor_eden_runtime_hwservice, hwservice_manager_type;
++type hal_vendor_sbwcdecomp_hwservice, hwservice_manager_type;
+diff --git a/common/vendor/hwservice_contexts b/common/vendor/hwservice_contexts
+index 716c41a323a48dcd78f652b8d38be3acee745320..d90c492cae1ccd98dde88a8ef530585d5f2f1d53 100644
+--- a/common/vendor/hwservice_contexts
++++ b/common/vendor/hwservice_contexts
+@@ -7,3 +7,4 @@ vendor.samsung.hardware.radio::ISehRadio                             u:object_r:
+ vendor.samsung_slsi.hardware.ExynosHWCServiceTW::IExynosHWCServiceTW u:object_r:hal_vendor_surfaceflinger_hwservice:s0
+ vendor.samsung_slsi.hardware.configstore::IExynosHWCConfigs          u:object_r:hal_vendor_configstore_hwservice:s0
+ vendor.samsung_slsi.hardware.eden_runtime::IEdenruntime              u:object_r:hal_vendor_eden_runtime_hwservice:s0
++vendor.samsung_slsi.hardware.SbwcDecompService::ISbwcDecompService   u:object_r:hal_vendor_sbwcdecomp_hwservice:s0
+diff --git a/common/vendor/mediaserver.te b/common/vendor/mediaserver.te
+new file mode 100644
+index 0000000000000000000000000000000000000000..38c6dde172674065da155d986db7b050df226926
+--- /dev/null
++++ b/common/vendor/mediaserver.te
+@@ -0,0 +1,4 @@
++# mediaserver.te
++
++allow mediaserver hal_vendor_sbwcdecomp_default:binder call;
++allow mediaserver hal_vendor_sbwcdecomp_hwservice:hwservice_manager find;
+diff --git a/common/vendor/surfaceflinger.te b/common/vendor/surfaceflinger.te
+new file mode 100644
+index 0000000000000000000000000000000000000000..1bdac71750d4db30a5332d81cb7d85ef7d4d9e86
+--- /dev/null
++++ b/common/vendor/surfaceflinger.te
+@@ -0,0 +1,4 @@
++# surfaceflinger.te
++
++allow surfaceflinger hal_vendor_sbwcdecomp_default:binder call;
++allow surfaceflinger hal_vendor_sbwcdecomp_hwservice:hwservice_manager find;
+diff --git a/common/vendor/system_server.te b/common/vendor/system_server.te
+index 2bae9a73e166eb441595eef22070000edd56f39e..e8d294818a86d879ffd9edf5a07375121daebc4f 100644
+--- a/common/vendor/system_server.te
++++ b/common/vendor/system_server.te
+@@ -1,3 +1,6 @@
+ # system_server.te
+ 
+ allow system_server proc_last_kmsg:file r_file_perms;
++
++allow system_server hal_vendor_sbwcdecomp_default:binder call;
++allow system_server hal_vendor_sbwcdecomp_hwservice:hwservice_manager find;

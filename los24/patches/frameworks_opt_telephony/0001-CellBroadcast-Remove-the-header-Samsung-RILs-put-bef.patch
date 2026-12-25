@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Tue, 22 Dec 2026 14:15:45 +0100
+Subject: [PATCH] CellBroadcast: Remove the header Samsung RILs put before a
+ page
+
+Samsung's libsec-ril passes every GSM/UMTS cell broadcast page with a
+4 byte header: the length of the page and the length of the warning area
+coordinates, both 16 bit little-endian. The cell broadcast module expects
+the TS 23.041 page alone, takes the length for the start of the message
+and drops it with "Unsupported message type 88". Emergency alerts such as
+NL-Alert are lost without any sign for the user.
+
+Remove the header when both lengths add up exactly to the size of the
+data, and leave everything else alone. The coordinates are left out, so
+an alert is always shown instead of being checked against the location.
+
+The format was documented by the s21-lineage24 project (selvent12) after
+two lost RO-Alerts.
+
+Tested off-device with made-up pages with and without the header. A real
+alert has not been received yet.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Change-Id: I00441a4b4e2621460ef70a34fecc0235add5fb7d
+---
+ .../CellBroadcastServiceManager.java          | 43 ++++++++++++++++++-
+ 1 file changed, 42 insertions(+), 1 deletion(-)
+
+diff --git a/src/java/com/android/internal/telephony/CellBroadcastServiceManager.java b/src/java/com/android/internal/telephony/CellBroadcastServiceManager.java
+index 73da797..6d25271 100644
+--- a/src/java/com/android/internal/telephony/CellBroadcastServiceManager.java
++++ b/src/java/com/android/internal/telephony/CellBroadcastServiceManager.java
+@@ -18,6 +18,7 @@ package com.android.internal.telephony;
+ 
+ import android.Manifest;
+ import android.annotation.NonNull;
++import android.annotation.Nullable;
+ import android.content.ComponentName;
+ import android.content.Context;
+ import android.content.Intent;
+@@ -38,10 +39,12 @@ import android.util.Log;
+ import android.util.Pair;
+ 
+ import com.android.cellbroadcastservice.CellBroadcastStatsLog;
++import com.android.internal.annotations.VisibleForTesting;
+ import com.android.internal.telephony.cdma.SmsMessage;
+ 
+ import java.io.FileDescriptor;
+ import java.io.PrintWriter;
++import java.util.Arrays;
+ import java.util.List;
+ 
+ /**
+@@ -194,7 +197,8 @@ public class CellBroadcastServiceManager {
+                                     CellBroadcastStatsLog.CELL_BROADCAST_MESSAGE_REPORTED__TYPE__GSM,
+                                     CellBroadcastStatsLog.CELL_BROADCAST_MESSAGE_REPORTED__SOURCE__FRAMEWORK);
+                             cellBroadcastService.handleGsmCellBroadcastSms(mPhone.getPhoneId(),
+-                                    (byte[]) ((AsyncResult) msg.obj).result);
++                                    removeSamsungRilHeader(
++                                            (byte[]) ((AsyncResult) msg.obj).result));
+                         } else if (msg.what == EVENT_NEW_CDMA_SMS_CB) {
+                             mLocalLog.log("CDMA SMS CB for phone " + mPhone.getPhoneId());
+                             SmsMessage sms = (SmsMessage) msg.obj;
+@@ -339,4 +343,41 @@ public class CellBroadcastServiceManager {
+         mLocalLog.dump(fd, pw, args);
+         pw.flush();
+     }
++
++    /** Length of the header that Samsung RILs put before a GSM/UMTS cell broadcast page. */
++    private static final int SAMSUNG_RIL_CB_HEADER_LENGTH = 4;
++
++    /** Shortest valid cell broadcast PDU, see TS 23.041 9.4.1.2 and 9.4.1.3.2. */
++    private static final int MIN_CB_PDU_LENGTH = 6;
++
++    /**
++     * Samsung RILs (libsec-ril) don't hand over the plain TS 23.041 page, but
++     *
++     *   bytes 0-1: length of the page, little-endian
++     *   bytes 2-3: length of the warning area coordinates, little-endian
++     *   then the page, then the coordinates (if any)
++     *
++     * The cell broadcast module would read the length as the start of the page and drop the
++     * alert ("Unsupported message type 88"). Return the page alone. The coordinates are left out
++     * on purpose: without them the alert is always shown instead of being checked against the
++     * location. Anything whose two lengths don't add up exactly to the size of the data is not
++     * in this format and is returned unchanged.
++     */
++    @VisibleForTesting
++    @Nullable
++    public static byte[] removeSamsungRilHeader(@Nullable byte[] data) {
++        if (data == null || data.length < SAMSUNG_RIL_CB_HEADER_LENGTH + MIN_CB_PDU_LENGTH) {
++            return data;
++        }
++        final int pageLength = (data[0] & 0xff) | ((data[1] & 0xff) << 8);
++        final int coordinatesLength = (data[2] & 0xff) | ((data[3] & 0xff) << 8);
++        if (pageLength < MIN_CB_PDU_LENGTH
++                || SAMSUNG_RIL_CB_HEADER_LENGTH + pageLength + coordinatesLength != data.length) {
++            return data;
++        }
++        Log.d(TAG, "Removed the Samsung RIL header from a cell broadcast page, length="
++                + pageLength + ", coordinates=" + coordinatesLength);
++        return Arrays.copyOfRange(data, SAMSUNG_RIL_CB_HEADER_LENGTH,
++                SAMSUNG_RIL_CB_HEADER_LENGTH + pageLength);
++    }
+ }

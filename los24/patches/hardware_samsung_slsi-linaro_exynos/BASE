@@ -1,0 +1,4 @@
+repo: https://github.com/LineageOS/android_hardware_samsung_slsi-linaro_exynos
+path: hardware/samsung_slsi-linaro/exynos
+base commit: 5790b0e47df8e09eaf45017517842c44427a6286
+result tree: 7494553d1939119e7c882eaab58269735327c3e2

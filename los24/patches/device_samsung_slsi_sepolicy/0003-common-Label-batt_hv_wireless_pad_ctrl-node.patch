@@ -1,0 +1,22 @@
+From 43e4bd6b143af19d51d2fdedc3273386ae2ce8bf Mon Sep 17 00:00:00 2001
+From: Atakan <ata.kaner03@gmail.com>
+Date: Wed, 17 Jun 2026 01:18:53 +0300
+Subject: [PATCH 3/5] common: Label batt_hv_wireless_pad_ctrl node
+
+Change-Id: Idbdc853f8b63be028efc6346f12224158ea72d35
+---
+ common/vendor/genfs_contexts | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/common/vendor/genfs_contexts b/common/vendor/genfs_contexts
+index 3a7c786a086a3c503dd1221463880c19400ab541..981abe1073fbf293a81ecbb2ce590f60f1221d17 100644
+--- a/common/vendor/genfs_contexts
++++ b/common/vendor/genfs_contexts
+@@ -39,6 +39,7 @@ genfscon sysfs /devices/platform/samsung_mobile_device/samsung_mobile_device:bat
+ genfscon sysfs /devices/platform/samsung_mobile_device/samsung_mobile_device:battery/power_supply/battery/charging_enabled u:object_r:sysfs_battery_writable:s0
+ genfscon sysfs /devices/platform/samsung_mobile_device/samsung_mobile_device:battery/power_supply/battery/lcd u:object_r:sysfs_battery_writable:s0
+ genfscon sysfs /devices/platform/samsung_mobile_device/samsung_mobile_device:battery/power_supply/battery/pd_disable u:object_r:sysfs_battery_writable:s0
++genfscon sysfs /devices/platform/samsung_mobile_device/samsung_mobile_device:battery/power_supply/battery/batt_hv_wireless_pad_ctrl u:object_r:sysfs_battery_writable:s0
+ 
+ genfscon sysfs /devices/virtual/fingerprint/fingerprint                   u:object_r:sysfs_fingerprint:s0
+ genfscon sysfs /devices/virtual/input                                     u:object_r:sysfs_input:s0

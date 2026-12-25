@@ -1,0 +1,4 @@
+repo: https://github.com/LineageOS/android_external_wpa_supplicant_8
+path: external/wpa_supplicant_8
+base commit: 4d70ee052a9f65038a24ec7ea2f2bb3f92b17277
+result tree: 8f4c807818a0f43dfae64c2c800f5d9fe329b7b6

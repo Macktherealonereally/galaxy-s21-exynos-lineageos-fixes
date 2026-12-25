@@ -1,0 +1,228 @@
+From ff1b8462cf33db7b568b8811cefc3402593c5451 Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Sun, 22 Nov 2026 16:02:17 +0100
+Subject: [PATCH] libhwc2.1: Show new frames while an fbdev display is in
+ DOZE_SUSPEND
+
+The fbdev decon driver (dpu30) stops DECON in DOZE_SUSPEND and skips every
+win_config in that state, and this HWC skips the frame as well
+(isFrameSkipPowerState). That is the only state in which decon drops its
+wakeup source, so it is the one that lets the SoC suspend during AoD.
+
+AOSP SystemUI asks for DOZE_SUSPEND for the whole AoD and keeps drawing
+in it: the minute tick, notification icons, burn-in shifts. It also asks
+for DOZE_SUSPEND a few ms after DOZE, before the AoD frame is drawn. With
+doze mode enabled as is, the ambient display would freeze or stay black.
+
+When doze mode is built in and the primary display uses the fbdev
+interface:
+- a DOZE_SUSPEND request parks the display in DOZE and asks for a refresh;
+- validate/present on a DOZE_SUSPEND display wakes it to DOZE first and
+  marks the geometry changed, so the whole frame is sent to DECON again;
+- once no frame came for 300 ms, a OneShotTimer moves the display to
+  DOZE_SUSPEND. It waits while a validated frame has not been presented
+  (up to 10 times).
+
+DOZE <-> DOZE_SUSPEND only switches DECON/DSIM on and off. The panel stays
+in its low power (ALPM) mode and keeps showing its frame memory, so the
+switch does not flicker. Other modes are unchanged, and devices without
+USES_DOZEMODE build the same code as before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I6bf6701f6c13ef290981aa8ecab06e25520d0298
+---
+ base/libhwc2.1/device/ExynosDevice.cpp | 96 ++++++++++++++++++++++++++
+ base/libhwc2.1/device/ExynosDevice.h   | 22 ++++++
+ base/libhwc2.1/display/ExynosDisplay.h |  6 ++
+ 3 files changed, 124 insertions(+)
+
+diff --git a/base/libhwc2.1/device/ExynosDevice.cpp b/base/libhwc2.1/device/ExynosDevice.cpp
+index 178fd13a11cd108a268776d895f7a9a0638cc136..baa8d28e03ba91e507f13844a95a94cd3f1add34 100644
+--- a/base/libhwc2.1/device/ExynosDevice.cpp
++++ b/base/libhwc2.1/device/ExynosDevice.cpp
+@@ -429,6 +429,9 @@ void ExynosDevice::initDeviceInterface(uint32_t interfaceType) {
+ }
+ 
+ ExynosDevice::~ExynosDevice() {
++    /* Join the timer thread before the display it points to goes away. */
++    mDozeSuspendTimer.reset();
++
+     ExynosDisplay *primary_display = getDisplay(getDisplayId(HWC_DISPLAY_PRIMARY, 0));
+ 
+     delete primary_display;
+@@ -1211,6 +1214,8 @@ int32_t ExynosDevice::validateDisplay(
+     if (outNumTypes == nullptr || outNumRequests == nullptr)
+         return HWC2_ERROR_BAD_PARAMETER;
+ 
++    wakeFromDozeSuspend(display);
++
+     funcReturnCallback retCallback([&]() {
+         display->mHWCRenderingState = RENDERING_STATE_VALIDATED;
+     });
+@@ -1495,6 +1500,8 @@ int32_t ExynosDevice::presentDisplay(ExynosDisplay *display,
+         return HWC2_ERROR_BAD_DISPLAY;
+     }
+ 
++    wakeFromDozeSuspend(display);
++
+     funcReturnCallback retCallback([&]() {
+         display->mHWCRenderingState = RENDERING_STATE_PRESENTED;
+     });
+@@ -2083,11 +2090,100 @@ int32_t ExynosDevice::setPowerMode(ExynosDisplay *display, int32_t /*hwc2_power_
+             finishFrame();
+     }
+ 
++    bool dozeSuspend = false;
++    if (usesDozeSuspendFrameUpdate(display)) {
++        display->mDozeSuspendRequested = false;
++        if (mode == HWC2_POWER_MODE_DOZE_SUSPEND) {
++            /*
++             * Show the ambient frame in DOZE first (the panel may have just
++             * been blanked on the way from ON); onDozeSuspendIdle() moves
++             * the display to DOZE_SUSPEND when no frame came for a while.
++             */
++            mode = HWC2_POWER_MODE_DOZE;
++            dozeSuspend = true;
++        }
++    }
++
+     int32_t ret = display->setPowerMode(mode, mGeometryChanged);
++    if (dozeSuspend && ret == HWC2_ERROR_NONE) {
++        display->mDozeSuspendRequested = true;
++        mDozeSuspendDisplay = display;
++        mDozeSuspendDeferCount = 0;
++        if (!mDozeSuspendTimer) {
++            mDozeSuspendTimer.emplace(std::chrono::milliseconds(kDozeSuspendIdleMs), [] {},
++                                      [this] { onDozeSuspendIdle(); });
++            mDozeSuspendTimer->start();
++        }
++        display->setGeometryChanged(GEOMETRY_DISPLAY_POWER_ON, mGeometryChanged);
++        display->invalidate();
++        mDozeSuspendTimer->reset();
++    }
+     handleVsyncPeriodChangeInternal();
+     return ret;
+ }
+ 
++bool ExynosDevice::usesDozeSuspendFrameUpdate(ExynosDisplay *display) {
++#ifdef USES_DOZEMODE
++    /*
++     * The fbdev decon driver skips win_config in DOZE_SUSPEND and DOZE_WAKE
++     * (decon_set_win_config), and this HWC skips the frame too
++     * (isFrameSkipPowerState), so a DOZE_SUSPEND display never shows new
++     * content. DRM DPU drivers handle doze themselves.
++     */
++    return (display != nullptr) && (display->mType == HWC_DISPLAY_PRIMARY) &&
++           (display->mDisplayInterface != nullptr) &&
++           (display->mDisplayInterface->mType == INTERFACE_TYPE_FB);
++#else
++    (void)display;
++    return false;
++#endif
++}
++
++/* mMutex must be held. Called before a frame is validated or presented. */
++void ExynosDevice::wakeFromDozeSuspend(ExynosDisplay *display) {
++    if ((display == nullptr) || !display->mDozeSuspendRequested || !mDozeSuspendTimer)
++        return;
++
++    if (display->mPowerModeState == HWC2_POWER_MODE_DOZE_SUSPEND) {
++        if (display->setPowerMode(HWC2_POWER_MODE_DOZE, mGeometryChanged) != HWC2_ERROR_NONE) {
++            ALOGE("%s: failed to wake %s to DOZE", __func__, display->mDisplayName.c_str());
++            return;
++        }
++        /* DECON was stopped in DOZE_SUSPEND: send the whole frame again. */
++        display->setGeometryChanged(GEOMETRY_DISPLAY_POWER_ON, mGeometryChanged);
++        handleVsyncPeriodChangeInternal();
++    }
++    mDozeSuspendDeferCount = 0;
++    mDozeSuspendTimer->reset();
++}
++
++/* Runs on the timer thread. */
++void ExynosDevice::onDozeSuspendIdle() {
++    Mutex::Autolock lock(mMutex);
++    ExynosDisplay *display = mDozeSuspendDisplay;
++
++    if ((display == nullptr) || !display->mDozeSuspendRequested ||
++        (display->mPowerModeState != HWC2_POWER_MODE_DOZE))
++        return;
++
++    /* Don't stop DECON between validate and present of a frame. */
++    if (((display->mHWCRenderingState == RENDERING_STATE_VALIDATED) ||
++         (display->mHWCRenderingState == RENDERING_STATE_ACCEPTED_CHANGE)) &&
++        (mDozeSuspendDeferCount++ < kDozeSuspendMaxDefer)) {
++        mDozeSuspendTimer->reset();
++        return;
++    }
++    if (mDozeSuspendDeferCount > kDozeSuspendMaxDefer)
++        ALOGW("%s: frame still not presented, entering DOZE_SUSPEND anyway", __func__);
++    mDozeSuspendDeferCount = 0;
++
++    if (display->setPowerMode(HWC2_POWER_MODE_DOZE_SUSPEND, mGeometryChanged) != HWC2_ERROR_NONE) {
++        ALOGE("%s: failed to set %s to DOZE_SUSPEND", __func__, display->mDisplayName.c_str());
++        return;
++    }
++    handleVsyncPeriodChangeInternal();
++}
++
+ int32_t ExynosDevice::createLayer(ExynosDisplay *display, hwc2_layer_t *outLayer) {
+     Mutex::Autolock lock(mMutex);
+     return display->createLayer(outLayer, mGeometryChanged);
+diff --git a/base/libhwc2.1/device/ExynosDevice.h b/base/libhwc2.1/device/ExynosDevice.h
+index 97deff95d4849dda086fcced93308db01500b6cb..0b6eb9b7bfc727f956dba7ff3dfd4298ccf1785e 100644
+--- a/base/libhwc2.1/device/ExynosDevice.h
++++ b/base/libhwc2.1/device/ExynosDevice.h
+@@ -34,6 +34,7 @@
+ 
+ #include <thread>
+ #include <atomic>
++#include <optional>
+ #include <utils/Mutex.h>
+ #include <utils/Condition.h>
+ 
+@@ -355,6 +356,27 @@ class ExynosDevice : public ExynosHotplugHandler, ExynosPanelResetHandler, Exyno
+     DeviceValidateInfo mDeviceValidateInfo;
+     DevicePresentInfo mDevicePresentInfo;
+ 
++  private:
++    /*
++     * DOZE_SUSPEND frame updates (fbdev DPU only).
++     *
++     * The decon driver ignores frames in DOZE_SUSPEND, but it only lets the
++     * SoC suspend in that state. AOSP SystemUI keeps drawing the ambient
++     * display (clock tick, icons, burn-in shift) while it asks for
++     * DOZE_SUSPEND, so park the display in DOZE while frames arrive and move
++     * it to DOZE_SUSPEND once no frame came for kDozeSuspendIdleMs.
++     * Declared after mMutex: the timer thread must be joined before mMutex
++     * is destroyed.
++     */
++    static constexpr int kDozeSuspendIdleMs = 300;
++    static constexpr int kDozeSuspendMaxDefer = 10;
++    std::optional<OneShotTimer> mDozeSuspendTimer;
++    ExynosDisplay *mDozeSuspendDisplay = nullptr;
++    int mDozeSuspendDeferCount = 0;
++    bool usesDozeSuspendFrameUpdate(ExynosDisplay *display);
++    void wakeFromDozeSuspend(ExynosDisplay *display);
++    void onDozeSuspendIdle();
++
+   private:
+     Mutex mCaptureMutex;
+     Condition mCaptureCondition;
+diff --git a/base/libhwc2.1/display/ExynosDisplay.h b/base/libhwc2.1/display/ExynosDisplay.h
+index 1fcca36dca0a5c5cce482d4d871bc0feced92256..31372b80b7059a1de5c3c7ff7cbdab636419aecd 100644
+--- a/base/libhwc2.1/display/ExynosDisplay.h
++++ b/base/libhwc2.1/display/ExynosDisplay.h
+@@ -363,6 +363,12 @@ class ExynosDisplay : public ExynosVsyncHandler {
+     /** State variables */
+     bool mPlugState;
+     hwc2_power_mode_t mPowerModeState;
++    /*
++     * True while the composer client asked for DOZE_SUSPEND. mPowerModeState
++     * can be DOZE meanwhile: ExynosDevice wakes the display to DOZE to show a
++     * new frame and suspends it again once it has been idle for a while.
++     */
++    bool mDozeSuspendRequested = false;
+     hwc2_vsync_t mVsyncState;
+     bool mHasSingleBuffer;
+ 

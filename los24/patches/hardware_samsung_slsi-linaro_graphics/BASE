@@ -1,0 +1,4 @@
+repo: https://github.com/LineageOS/android_hardware_samsung_slsi-linaro_graphics
+path: hardware/samsung_slsi-linaro/graphics
+base commit: a1ee6257851a90ff824d894fc0fb43a11d4464ab
+result tree: ccb88f1df81524fca8ea30b1073b59271cb6bf4a

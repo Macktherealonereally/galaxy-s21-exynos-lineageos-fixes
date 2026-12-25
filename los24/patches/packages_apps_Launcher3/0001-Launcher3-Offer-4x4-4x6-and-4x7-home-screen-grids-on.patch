@@ -1,0 +1,161 @@
+From 27b66edb7fb1020f3db27270aacc773afedf5c6d Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Fri, 20 Nov 2026 20:57:05 +0100
+Subject: [PATCH 1/2] Launcher3: Offer 4x4, 4x6 and 4x7 home screen grids on
+ phones
+
+Tall phones like the Galaxy S21 only got 4x5 as a 4-column grid.
+Add 4_by_4, 4_by_6 and 4_by_7 grid options with a Large Phone display
+option, reusing the 4x5 default workspace (it only uses rows 0-3 and
+the bottom row, so it fits all three).
+
+The new display options use canBeDefault=false, so the default grid on
+a fresh install does not change; they are only offered in the grid
+picker. They are placed after 5_by_7 so that, when a saved grid name
+no longer exists and all options are considered, 5_by_5 still wins
+the tie at 406x694.
+
+launcher_4_by_7.db is registered in GRID_DB_FILES, and
+launcher_4_by_7.db and launcher_5_by_7.db (missing before) are added
+to the backup scheme.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I0f829bc43e1b262fcb9f0b5b302adea01506cb65
+---
+ res/xml/backupscheme.xml                     |  2 +
+ res/xml/device_profiles.xml                  | 87 ++++++++++++++++++++
+ src/com/android/launcher3/LauncherFiles.java |  2 +
+ 3 files changed, 91 insertions(+)
+
+diff --git a/res/xml/backupscheme.xml b/res/xml/backupscheme.xml
+index a0fb511095ebc7910ba6b2de9c9a525dc8923f7c..7fdb814f9557da2cebcb9e69a70a4619729b7b1a 100644
+--- a/res/xml/backupscheme.xml
++++ b/res/xml/backupscheme.xml
+@@ -4,7 +4,9 @@
+     <include domain="database" path="launcher.db" />
+     <include domain="database" path="launcher_5_by_8.db" />
+     <include domain="database" path="launcher_6_by_5.db" />
++    <include domain="database" path="launcher_5_by_7.db" />
+     <include domain="database" path="launcher_5_by_6.db" />
++    <include domain="database" path="launcher_4_by_7.db" />
+     <include domain="database" path="launcher_4_by_6.db" />
+     <include domain="database" path="launcher_4_by_5.db" />
+     <include domain="database" path="launcher_4_by_4.db" />
+diff --git a/res/xml/device_profiles.xml b/res/xml/device_profiles.xml
+index 311d4bb337c04deb53d6d4c45f894580c15de0d3..74d29130cf5cda6e359db843013ce6326a9e500f 100644
+--- a/res/xml/device_profiles.xml
++++ b/res/xml/device_profiles.xml
+@@ -295,6 +295,93 @@
+ 
+     </grid-option>
+ 
++    <!-- Extra 4-column grid for tall phones (o1s). Never picked as the default
++         (canBeDefault=false), only offered in Wallpaper & style -> App grid. -->
++    <grid-option
++        launcher:name="4_by_4"
++        launcher:numRows="4"
++        launcher:numColumns="4"
++        launcher:numFolderRows="3"
++        launcher:numFolderColumns="3"
++        launcher:numHotseatIcons="4"
++        launcher:numExtendedHotseatIcons="6"
++        launcher:dbFile="launcher_4_by_4.db"
++        launcher:inlineNavButtonsEndSpacing="@dimen/taskbar_button_margin_split"
++        launcher:defaultLayoutId="@xml/default_workspace_4x5"
++        launcher:deviceCategory="phone|multi_display" >
++
++        <display-option
++            launcher:name="Large Phone"
++            launcher:minWidthDps="406"
++            launcher:minHeightDps="694"
++            launcher:iconImageSize="65"
++            launcher:iconTextSize="13.0"
++            launcher:allAppsBorderSpace="16"
++            launcher:allAppsCellHeight="104"
++            launcher:startAlignTaskbar="true"
++            launcher:startAlignTaskbarLandscape="true"
++            launcher:canBeDefault="false" />
++
++    </grid-option>
++
++    <!-- Extra 4-column grid for tall phones (o1s). Never picked as the default
++         (canBeDefault=false), only offered in Wallpaper & style -> App grid. -->
++    <grid-option
++        launcher:name="4_by_6"
++        launcher:numRows="6"
++        launcher:numColumns="4"
++        launcher:numFolderRows="3"
++        launcher:numFolderColumns="3"
++        launcher:numHotseatIcons="4"
++        launcher:numExtendedHotseatIcons="6"
++        launcher:dbFile="launcher_4_by_6.db"
++        launcher:inlineNavButtonsEndSpacing="@dimen/taskbar_button_margin_split"
++        launcher:defaultLayoutId="@xml/default_workspace_4x5"
++        launcher:deviceCategory="phone|multi_display" >
++
++        <display-option
++            launcher:name="Large Phone"
++            launcher:minWidthDps="406"
++            launcher:minHeightDps="694"
++            launcher:iconImageSize="60"
++            launcher:iconTextSize="13.0"
++            launcher:allAppsBorderSpace="16"
++            launcher:allAppsCellHeight="104"
++            launcher:startAlignTaskbar="true"
++            launcher:startAlignTaskbarLandscape="true"
++            launcher:canBeDefault="false" />
++
++    </grid-option>
++
++    <!-- Extra 4-column grid for tall phones (o1s). Never picked as the default
++         (canBeDefault=false), only offered in Wallpaper & style -> App grid. -->
++    <grid-option
++        launcher:name="4_by_7"
++        launcher:numRows="7"
++        launcher:numColumns="4"
++        launcher:numFolderRows="4"
++        launcher:numFolderColumns="3"
++        launcher:numHotseatIcons="4"
++        launcher:numExtendedHotseatIcons="6"
++        launcher:dbFile="launcher_4_by_7.db"
++        launcher:inlineNavButtonsEndSpacing="@dimen/taskbar_button_margin_split"
++        launcher:defaultLayoutId="@xml/default_workspace_4x5"
++        launcher:deviceCategory="phone|multi_display" >
++
++        <display-option
++            launcher:name="Large Phone"
++            launcher:minWidthDps="406"
++            launcher:minHeightDps="694"
++            launcher:iconImageSize="56"
++            launcher:iconTextSize="12.0"
++            launcher:allAppsBorderSpace="16"
++            launcher:allAppsCellHeight="104"
++            launcher:startAlignTaskbar="true"
++            launcher:startAlignTaskbarLandscape="true"
++            launcher:canBeDefault="false" />
++
++    </grid-option>
++
+     <grid-option
+         launcher:name="6_by_5"
+         launcher:numRows="5"
+diff --git a/src/com/android/launcher3/LauncherFiles.java b/src/com/android/launcher3/LauncherFiles.java
+index 9fe8011d88fe556fd2fac47eff99b68e412247a5..27c911cb11cd910576dbeeffaa0357f7f7bde784 100644
+--- a/src/com/android/launcher3/LauncherFiles.java
++++ b/src/com/android/launcher3/LauncherFiles.java
+@@ -22,6 +22,7 @@ public class LauncherFiles {
+     public static final String LAUNCHER_6_BY_5_DB = "launcher_6_by_5.db";
+     public static final String LAUNCHER_4_BY_5_DB = "launcher_4_by_5.db";
+     public static final String LAUNCHER_4_BY_6_DB = "launcher_4_by_6.db";
++    public static final String LAUNCHER_4_BY_7_DB = "launcher_4_by_7.db";
+     public static final String LAUNCHER_5_BY_6_DB = "launcher_5_by_6.db";
+     public static final String LAUNCHER_4_BY_4_DB = "launcher_4_by_4.db";
+     public static final String LAUNCHER_3_BY_6_DB = "launcher_3_by_6.db";
+@@ -53,6 +54,7 @@ public class LauncherFiles {
+             LAUNCHER_6_BY_5_DB,
+             LAUNCHER_4_BY_5_DB,
+             LAUNCHER_4_BY_6_DB,
++            LAUNCHER_4_BY_7_DB,
+             LAUNCHER_5_BY_6_DB,
+             LAUNCHER_4_BY_4_DB,
+             LAUNCHER_3_BY_6_DB,

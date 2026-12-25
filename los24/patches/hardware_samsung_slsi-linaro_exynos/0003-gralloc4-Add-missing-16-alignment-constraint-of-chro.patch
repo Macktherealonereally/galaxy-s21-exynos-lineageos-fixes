@@ -1,0 +1,40 @@
+From 5d6055e885039c1328385986dff33761556e24b9 Mon Sep 17 00:00:00 2001
+From: wenchangliu <wenchangliu@google.com>
+Date: Fri, 24 Sep 2021 16:05:59 +0800
+Subject: [PATCH 3/4] gralloc4: Add missing 16 alignment constraint of chroma
+ stride for YV12
+
+Exynos encoder need 16 stride alignment for both luma and chroma
+in YV12. Add 32 stride alignment for luma to ensure we meet the
+requirement. This change will not impact the decoding case since
+we use 64 stride alignment by default.
+
+Bug: 201012738
+Test: run vts -m VtsHalMediaC2V1_0TargetVideoEncTest
+Change-Id: I7086366bfaf4f589e878c732b30b615034ccfa20
+---
+ gralloc/gralloc4/src/core/mali_gralloc_bufferallocation.cpp | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/gralloc/gralloc4/src/core/mali_gralloc_bufferallocation.cpp b/gralloc/gralloc4/src/core/mali_gralloc_bufferallocation.cpp
+index 5fbac4b08911f119a036b92ec199b78a4a103005..52399a64ccdeb70ecb035e4971218e8928977006 100755
+--- a/gralloc/gralloc4/src/core/mali_gralloc_bufferallocation.cpp
++++ b/gralloc/gralloc4/src/core/mali_gralloc_bufferallocation.cpp
+@@ -510,7 +510,7 @@ static void update_yv12_stride(int8_t plane,
+ {
+ 	if (plane == 0)
+ 	{
+-		*byte_stride = GRALLOC_ALIGN(luma_stride, stride_align);
++		*byte_stride = GRALLOC_ALIGN(luma_stride, GRALLOC_ALIGN(stride_align, 32));
+ 	}
+ 	else
+ 	{
+@@ -520,7 +520,7 @@ static void update_yv12_stride(int8_t plane,
+ 		 * 2. Multiple of 16px (16 bytes)
+ 		 */
+ 		*byte_stride = luma_stride / 2;
+-		assert(*byte_stride == GRALLOC_ALIGN(*byte_stride, stride_align / 2));
++		assert(*byte_stride == GRALLOC_ALIGN(*byte_stride, GRALLOC_ALIGN(stride_align / 2, 16)));
+ 		assert(*byte_stride & 15 == 0);
+ 	}
+ }

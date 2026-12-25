@@ -1,0 +1,4 @@
+repo: https://github.com/LineageOS/android_device_samsung_slsi_sepolicy
+path: device/samsung_slsi/sepolicy
+base commit: b8530bcb8d9966fd0f29237fc3faee4dc397007f
+result tree: 85412fc2e823b453f850bb900b4ab187d66e3933

@@ -1,0 +1,44 @@
+From abba5b5a1b0768af2b12180ee71e3d264592cd0d Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Fri, 18 Dec 2026 12:27:36 +0100
+Subject: [PATCH 2/2] Launcher3: Don't pick the 3x6 grid as the default on o1s
+
+Upstream's new 3x6 grid ("Narrow Tall", 320x800 dp, canBeDefault=true)
+is the closest default display option to the S21 (360 dp wide, about
+740 dp tall with gesture navigation), so a fresh install would start on
+a 3-column home screen instead of the 5x5 "Large Phone" grid.
+
+Mark it canBeDefault=false like the other extra grids: it stays
+selectable in Wallpaper & style -> App grid, and the default stays as
+before.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: Ib9b9c26095c0b3a78de8095edec6df88e392df81
+---
+ res/xml/device_profiles.xml | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/res/xml/device_profiles.xml b/res/xml/device_profiles.xml
+index 74d29130cf5cda6e359db843013ce6326a9e500f..7f02481bac34e7552f7c8b5424a027233e5667fd 100644
+--- a/res/xml/device_profiles.xml
++++ b/res/xml/device_profiles.xml
+@@ -93,6 +93,10 @@
+ 
+     </grid-option>
+ 
++    <!-- o1s: 3x6 is for narrow displays. Its "Narrow Tall" point (320x800 dp) sits closer to
++         the S21 (360 dp wide, ~740 dp tall with gesture navigation) than "Large Phone", so with
++         canBeDefault=true a fresh install would pick 3x6. Keep it selectable in
++         Wallpaper & style -> App grid, but never as the default. -->
+     <grid-option
+         launcher:name="3_by_6"
+         launcher:numRows="6"
+@@ -115,7 +119,7 @@
+             launcher:allAppsIconTextSize="13.0"
+             launcher:allAppsBorderSpace="12"
+             launcher:allAppsCellHeight="96"
+-            launcher:canBeDefault="true" />
++            launcher:canBeDefault="false" />
+ 
+     </grid-option>
+ 

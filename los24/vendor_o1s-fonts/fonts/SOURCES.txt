@@ -1,0 +1,16 @@
+Unmodified upstream font binaries (SIL Open Font License 1.1, no Reserved Font Names).
+
+Inter 4.1 (Rasmus Andersson / The Inter Project Authors)
+  https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip
+  zip sha256 9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e (size matches GitHub release asset)
+  InterVariable.ttf         sha256 4989b125924991b90d05b2d16e0e388c48f7d5bb8b30539bbf9c755278d0ccaf  axes opsz 14-32, wght 100-900
+  InterVariable-Italic.ttf  sha256 d6f1f6a172d9e588438db9f986fd5cfad7b30f644374080a8a9d4d91e344586f
+  License: Inter/LICENSE.txt
+
+Manrope 4.505 (Mikhail Sharanda / The Manrope Project Authors)
+  https://github.com/google/fonts/tree/main/ofl/manrope  (Manrope[wght].ttf, renamed Manrope-Variable.ttf)
+  git blob 75274da58537d6123b14f2cd0c355ad4681fc2b3 (matches google/fonts main)
+  sha256 3ae11c49db0455a3cc33e37d380f20fdb8c7f8b41dc07625c177e3d87a9d6ae6  axes wght 200-800
+  License: Manrope/OFL.txt
+
+SamsungOne is proprietary and is NOT included or derived from.

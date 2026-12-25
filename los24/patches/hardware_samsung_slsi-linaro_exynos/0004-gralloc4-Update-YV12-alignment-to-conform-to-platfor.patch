@@ -1,0 +1,50 @@
+From c114ff8cf38ad059e116d508655f603821e5c314 Mon Sep 17 00:00:00 2001
+From: Ankit Goyal <layog@google.com>
+Date: Mon, 17 Apr 2023 21:17:11 -0700
+Subject: [PATCH 4/4] gralloc4: Update YV12 alignment to conform to platform
+ contract
+
+After this patch, GPU usages are not guaranteed to conform to platform's
+contract, but others will be.
+
+Bug: 274375412
+Test: gfx-gralloc-alloc-test
+Test: Manually tested GPU rendering using map-graphics-buffer tool
+Change-Id: I3a0202c61d3e558595a856ec150d12be5a7220fc
+---
+ .../core/mali_gralloc_bufferallocation.cpp    | 22 +++++++------------
+ 1 file changed, 8 insertions(+), 14 deletions(-)
+
+diff --git a/gralloc/gralloc4/src/core/mali_gralloc_bufferallocation.cpp b/gralloc/gralloc4/src/core/mali_gralloc_bufferallocation.cpp
+index 52399a64ccdeb70ecb035e4971218e8928977006..c65dd694a6df1541ad99f965f08c815f1ad11d12 100755
+--- a/gralloc/gralloc4/src/core/mali_gralloc_bufferallocation.cpp
++++ b/gralloc/gralloc4/src/core/mali_gralloc_bufferallocation.cpp
+@@ -508,20 +508,14 @@ static void update_yv12_stride(int8_t plane,
+                                uint32_t stride_align,
+                                uint32_t * byte_stride)
+ {
+-	if (plane == 0)
+-	{
+-		*byte_stride = GRALLOC_ALIGN(luma_stride, GRALLOC_ALIGN(stride_align, 32));
+-	}
+-	else
+-	{
+-		/*
+-		 * Derive chroma stride from luma and verify it is:
+-		 * 1. Aligned to "1/2*lcm(hw_align, cpu_align)"
+-		 * 2. Multiple of 16px (16 bytes)
+-		 */
+-		*byte_stride = luma_stride / 2;
+-		assert(*byte_stride == GRALLOC_ALIGN(*byte_stride, GRALLOC_ALIGN(stride_align / 2, 16)));
+-		assert(*byte_stride & 15 == 0);
++	// https://developer.android.com/reference/android/graphics/ImageFormat#YV12
++	if (plane == 0) {
++		// stride_align has to be honored as GPU alignment still requires the format to be
++		// 64 bytes aligned. Though that does not break the contract as long as the
++		// horizontal stride for chroma is half the luma stride and aligned to 16.
++		*byte_stride = GRALLOC_ALIGN(luma_stride, GRALLOC_ALIGN(stride_align, 16));
++	} else {
++		*byte_stride = GRALLOC_ALIGN(luma_stride / 2, 16);
+ 	}
+ }
+ 

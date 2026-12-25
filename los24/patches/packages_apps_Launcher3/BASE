@@ -1,0 +1,4 @@
+repo: https://github.com/LineageOS/android_packages_apps_Launcher3
+path: packages/apps/Launcher3
+base commit: 5b00781f9a36e2f4856e24a6ac83c4bc030b154c
+result tree: 96bd2111bbf4d339794712a3cb21f860b407bcab

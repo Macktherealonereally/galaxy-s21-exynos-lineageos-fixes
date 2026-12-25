@@ -1,0 +1,59 @@
+# LineageOS 24 for the Galaxy S21 Exynos (o1s): source of build 20261222
+
+Everything needed to rebuild `lineage-24.0-20261222` (NG, MTG and AMTG) for the SM-G991B.
+
+| | |
+|---|---|
+| `lineage-24.0-20261222.xml` | The full manifest: all 1261 projects, pinned to what the release was built from |
+| `patches/` | Our changes to projects we have no fork of. Each folder has a `BASE` file: project, start commit, resulting git tree |
+| `apply-patches.sh` | Applies the patches and checks every result against that git tree |
+| `vendor_o1s-fonts/` | Optional fonts (Inter and Manrope, OFL-1.1), copied to `vendor/o1s-fonts` by the script |
+
+Projects we do have a fork of carry the tag `lineage-24.0-20261222`: device, common, kernel, `hardware/samsung`,
+`lineage-sdk`, Settings, SetupWizard, Aperture, `vendor/mack-apps` and `vendor/amtg`.
+
+## Get the source
+
+You need the [normal LineageOS build setup](https://wiki.lineageos.org/devices/) and about 300 GB of free disk space.
+
+```bash
+repo init -u https://github.com/LineageOS/android.git -b lineage-24.0 --git-lfs -g default,gapps
+cp lineage-24.0-20261222.xml .repo/manifests/
+repo init -m lineage-24.0-20261222.xml
+repo sync -c -j4
+/path/to/this/folder/apply-patches.sh "$PWD"
+```
+
+The script must end with `All good.`
+
+## Build
+
+```bash
+(cd vendor/mack-apps && ./fetch-blobs.sh)
+(cd vendor/amtg && ./fetch-blobs.sh)
+
+# choose one
+export WITHOUT_GAPPS=true          # NG
+export WITHOUT_GOOGLE_APP=true     # MTG
+export WITH_AMTG=true              # AMTG
+
+source build/envsetup.sh
+breakfast o1s
+m target-files-package otatools
+```
+
+Then sign with your own keys, as described in the
+[LineageOS wiki](https://wiki.lineageos.org/signing_builds). A build signed with other keys can't be installed over
+ours without formatting data.
+
+Google's apps are not part of this source. `vendor/gapps` comes from MindTheGapps, and `vendor/amtg` only has the
+makefiles and a script with pinned checksums.
+
+## Fixes that are new in this version
+
+- **WPA3 hotspot** (`patches/external_wpa_supplicant_8`): this Wi-Fi chip does the WPA3 handshake in its own firmware,
+  so hostapd has to pass the password down and take the key from the chip.
+- **eSIM download** (`patches/packages_apps_OpenEUICC`): the S21's eSIM chip refuses profile data in blocks smaller
+  than 255 bytes, except for the last one.
+- **NL-Alert / emergency alerts** (`patches/frameworks_opt_telephony`): Samsung's radio puts a 4-byte header before
+  each page of a cell broadcast. Android didn't expect it and dropped the message.

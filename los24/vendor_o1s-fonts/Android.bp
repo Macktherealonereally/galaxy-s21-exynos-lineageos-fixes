@@ -1,0 +1,48 @@
+//
+// SPDX-FileCopyrightText: 2026 Macktherealonereally
+// SPDX-License-Identifier: Apache-2.0
+//
+// Optional, user-selectable One UI-like fonts for o1s (not applied by default).
+// Fonts are OFL-1.1 (Inter, Manrope); build glue and overlays are Apache-2.0.
+//
+
+package {
+    default_applicable_licenses: ["vendor_o1s-fonts_license"],
+}
+
+license {
+    name: "vendor_o1s-fonts_license",
+    visibility: [":__subpackages__"],
+    license_kinds: [
+        "SPDX-license-identifier-Apache-2.0",
+        "SPDX-license-identifier-OFL-1.1",
+    ],
+    license_text: [
+        "etc/Apache-2.0.txt",
+        "fonts/Inter/LICENSE.txt",
+        "fonts/Manrope/OFL.txt",
+    ],
+}
+
+// Fonts -> /product/fonts (OEM font dir read by SystemFonts)
+prebuilt_font {
+    name: "InterVariable.ttf",
+    src: "fonts/Inter/InterVariable.ttf",
+    product_specific: true,
+}
+
+prebuilt_font {
+    name: "InterVariable-Italic.ttf",
+    src: "fonts/Inter/InterVariable-Italic.ttf",
+    product_specific: true,
+}
+
+prebuilt_font {
+    name: "Manrope-Variable.ttf",
+    src: "fonts/Manrope/Manrope-Variable.ttf",
+    product_specific: true,
+}
+
+// The named families (inter, manrope) are added to LineageOS'
+// /product/etc/fonts_customization.xml in packages/overlays/Lineage (local
+// branch o1s-fonts); etc/fonts_customization.xml here is the reference copy.

@@ -1,0 +1,14 @@
+//
+// SPDX-FileCopyrightText: 2026 Macktherealonereally
+// SPDX-License-Identifier: Apache-2.0
+//
+
+package {
+    default_applicable_licenses: ["vendor_o1s-fonts_license"],
+}
+
+runtime_resource_overlay {
+    name: "FontInterOverlay",
+    theme: "FontInter",
+    product_specific: true,
+}

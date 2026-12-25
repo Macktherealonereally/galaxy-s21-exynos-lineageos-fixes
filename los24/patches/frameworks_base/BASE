@@ -1,0 +1,4 @@
+repo: https://github.com/LineageOS/android_frameworks_base
+path: frameworks/base
+base commit: 1688fd18778de2d521a1727e753e049745d70df4
+result tree: 1e901aeaa79ba5bb0f736b926099cbce23cd1b9d

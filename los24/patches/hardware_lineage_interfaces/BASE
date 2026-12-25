@@ -1,0 +1,4 @@
+repo: https://github.com/LineageOS/android_hardware_lineage_interfaces
+path: hardware/lineage/interfaces
+base commit: 17defbdde35213d2fe2cb64815b128b0b690b10f
+result tree: 21d4db247ce2fe39e45b5759cf0a73a85ba37649

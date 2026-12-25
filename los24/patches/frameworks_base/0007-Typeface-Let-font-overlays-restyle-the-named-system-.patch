@@ -1,0 +1,212 @@
+From 346810b5e643f705ba5f09aadfbc5ddf45cd9878 Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Fri, 18 Dec 2026 11:56:58 +0100
+Subject: [PATCH 7/7] Typeface: Let font overlays restyle the named system
+ families
+
+Android 17's Material 3 expressive styles (SettingsLib SettingsTheme,
+SystemUI, framework styles, Launcher3) and Compose typography tokens
+ask for "variable-*" and "google-sans*" families by name. These are
+fixed entries in fonts_customization.xml, so a font overlay that only
+overrides config_headlineFontFamily / config_bodyFontFamily changes
+almost nothing on screen.
+
+When the app's Resources carry a different headline or body family than
+Resources.getSystem() (which holds only the immutable framework
+overlays, i.e. the build's default font), redirect those names to the
+overlay's families: display/headline/title-large to the headline face,
+the rest to the body face, "-emphasized" to the medium variant when the
+overlay sets one. ActivityThread refreshes the redirect at bind and
+when the framework overlays change, before activities relaunch.
+
+Nothing changes while no font overlay is picked. Clock families
+(google-sans*-clock) are left alone.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I4d77582c7b41d98f5666c2f4b92dd8e6ab957b9a
+---
+ core/java/android/app/ActivityThread.java    | 49 +++++++++++++
+ core/res/res/values/symbols.xml              |  1 +
+ graphics/java/android/graphics/Typeface.java | 73 +++++++++++++++++++-
+ 3 files changed, 122 insertions(+), 1 deletion(-)
+
+diff --git a/core/java/android/app/ActivityThread.java b/core/java/android/app/ActivityThread.java
+index b7d9f653023e91bc8c9145f0f6bf3014f921503c..7359949220ca89d33f5d75158f633ad502927d79 100644
+--- a/core/java/android/app/ActivityThread.java
++++ b/core/java/android/app/ActivityThread.java
+@@ -7360,6 +7360,50 @@ public final class ActivityThread extends ClientTransactionHandler
+         handleApplicationInfoChanged(ai);
+     }
+ 
++    /**
++     * Point the hardcoded system UI families (variable-*, google-sans*) at the user's font.
++     *
++     * Resources.getSystem() only carries the immutable framework overlays (the build's default
++     * font), while the app's Resources also carry the runtime overlay picked in Settings. When
++     * the headline or body family differs between the two, a font overlay is active.
++     */
++    private static void updateSystemFamilyRemap(@Nullable Resources res) {
++        if (res == null) {
++            return;
++        }
++        try {
++            final Resources sys = Resources.getSystem();
++            // A family the overlay left at the build's value stays unredirected, so an overlay
++            // that only restyles body text doesn't flatten the tuned headline faces.
++            String headline = res.getString(R.string.config_headlineFontFamily);
++            if (headline.equals(sys.getString(R.string.config_headlineFontFamily))) {
++                headline = null;
++            }
++            String body = res.getString(R.string.config_bodyFontFamily);
++            if (body.equals(sys.getString(R.string.config_bodyFontFamily))) {
++                body = null;
++            }
++            if (headline == null && body == null) {
++                Typeface.setSystemFamilyRemap(null, null, null, null);
++                return;
++            }
++            // Only use a medium variant the overlay set itself; the default one belongs to the
++            // build's font and would mix two faces.
++            String headlineMedium = res.getString(R.string.config_headlineFontFamilyMedium);
++            if (headlineMedium.equals(sys.getString(R.string.config_headlineFontFamilyMedium))) {
++                headlineMedium = null;
++            }
++            String bodyMedium = res.getString(R.string.config_bodyFontFamilyMedium);
++            if (bodyMedium.equals(sys.getString(R.string.config_bodyFontFamilyMedium))) {
++                bodyMedium = null;
++            }
++            Typeface.setSystemFamilyRemap(headline, headlineMedium, body, bodyMedium);
++        } catch (Resources.NotFoundException e) {
++            Slog.w(TAG, "Font family config missing, not redirecting system families", e);
++            Typeface.setSystemFamilyRemap(null, null, null, null);
++        }
++    }
++
+     @VisibleForTesting(visibility = PACKAGE)
+     public void handleApplicationInfoChanged(@NonNull final ApplicationInfo ai) {
+         // Updates triggered by package installation go through a package update
+@@ -7417,6 +7461,10 @@ public final class ActivityThread extends ClientTransactionHandler
+ 
+         ResourcesImpl afterImpl = getApplication().getResources().getImpl();
+ 
++        // A font overlay may have been enabled or disabled: refresh the family redirect before
++        // the asset configuration change relaunches activities.
++        updateSystemFamilyRemap(getApplication().getResources());
++
+         if ((beforeImpl != afterImpl) && !Arrays.equals(beforeImpl.getAssets().getApkAssets(),
+                 afterImpl.getAssets().getApkAssets())) {
+             List<String> beforeAssets = Arrays.asList(beforeImpl.getAssets().getApkPaths());
+@@ -8167,6 +8215,7 @@ public final class ActivityThread extends ClientTransactionHandler
+         final IActivityManager mgr = ActivityManager.getService();
+         final ContextImpl appContext = ContextImpl.createAppContext(this, data.info);
+         mConfigurationController.updateLocaleListFromAppContext(appContext);
++        updateSystemFamilyRemap(appContext.getResources());
+ 
+         // Initialize the default http proxy in this process.
+         Trace.traceBegin(Trace.TRACE_TAG_ACTIVITY_MANAGER, "Setup proxies");
+diff --git a/core/res/res/values/symbols.xml b/core/res/res/values/symbols.xml
+index f20a2b6a0e74fe8155c33d73ff446a4c47273f80..8a5270a037e589062ff840e3ce82566aad839545 100644
+--- a/core/res/res/values/symbols.xml
++++ b/core/res/res/values/symbols.xml
+@@ -4396,6 +4396,7 @@
+   <java-symbol type="string" name="config_headlineFontFamily" />
+   <java-symbol type="string" name="config_headlineFontFamilyMedium" />
+   <java-symbol type="string" name="config_bodyFontFamily" />
++  <java-symbol type="string" name="config_bodyFontFamilyMedium" />
+ 
+ 
+   <java-symbol type="integer" name="config_pressedStateDurationMillis" />
+diff --git a/graphics/java/android/graphics/Typeface.java b/graphics/java/android/graphics/Typeface.java
+index f2beed7eef26a9ad50c90af40d7c0380a1f0fd7a..a9f3ba898baa0d47b29f0dd3ece2ec2516564cc2 100644
+--- a/graphics/java/android/graphics/Typeface.java
++++ b/graphics/java/android/graphics/Typeface.java
+@@ -184,6 +184,13 @@ public class Typeface {
+     static ByteBuffer sSystemFontMapBuffer = null;
+     static SharedMemory sSystemFontMapSharedMemory = null;
+ 
++    /**
++     * Family names that a user-picked font overlay redirects, or null when no font overlay is
++     * active. Index 0/1: headline family and its medium variant; 2/3: body family and its medium
++     * variant. A medium entry may be null. See {@link #setSystemFamilyRemap}.
++     */
++    private static volatile String[] sSystemFamilyRemap = null;
++
+     // Lock to guard sSystemFontMap and derived default or public typefaces.
+     // sStyledCacheLock may be held while this lock is held. Holding them in the reverse order may
+     // introduce deadlock.
+@@ -1373,10 +1380,74 @@ public class Typeface {
+     }
+ 
+     private static Typeface getSystemDefaultTypeface(@NonNull String familyName) {
+-        Typeface tf = sSystemFontMap.get(familyName);
++        Typeface tf = null;
++        final String[] remap = sSystemFamilyRemap;
++        if (remap != null && familyName != null) {
++            final String target = remapSystemFamilyName(remap, familyName);
++            if (target != null) {
++                tf = sSystemFontMap.get(target);
++            }
++        }
++        if (tf == null) {
++            tf = sSystemFontMap.get(familyName);
++        }
+         return tf == null ? Typeface.DEFAULT : tf;
+     }
+ 
++    /**
++     * Redirect the system UI families that styles reference by name (the Material 3 expressive
++     * "variable-*" families and the "google-sans*" families) to the families of the active font
++     * overlay (config_headlineFontFamily / config_bodyFontFamily and their medium variants).
++     * Without this, a font overlay only changes the few styles that still use the config_*
++     * strings. Pass nulls to turn the redirect off.
++     *
++     * Called by ActivityThread at bind time and when the framework overlays change.
++     * @hide
++     */
++    public static void setSystemFamilyRemap(@Nullable String headline,
++            @Nullable String headlineMedium, @Nullable String body, @Nullable String bodyMedium) {
++        if (isEmptyName(headline) && isEmptyName(body)) {
++            sSystemFamilyRemap = null;
++            return;
++        }
++        sSystemFamilyRemap = new String[] {headline, headlineMedium, body, bodyMedium};
++    }
++
++    /** @hide */
++    @VisibleForTesting
++    @Nullable
++    public static String remapSystemFamilyName(@NonNull String[] remap,
++            @NonNull String familyName) {
++        final boolean headline;
++        final boolean medium;
++        if (familyName.startsWith("variable-")) {
++            // display / headline / title-large use the headline face; title-medium, title-small,
++            // body and label use the body face (same split as the fallbacks in
++            // fonts_customization.xml and SystemUI's TypefaceTokens).
++            headline = familyName.startsWith("variable-display-")
++                    || familyName.startsWith("variable-headline-")
++                    || familyName.startsWith("variable-title-large");
++            medium = familyName.endsWith("-emphasized");
++        } else {
++            switch (familyName) {
++                case "google-sans": headline = true; medium = false; break;
++                case "google-sans-medium": headline = true; medium = true; break;
++                case "google-sans-text": headline = false; medium = false; break;
++                case "google-sans-text-medium": headline = false; medium = true; break;
++                default: return null;
++            }
++        }
++        final int base = headline ? 0 : 2;
++        if (medium && !isEmptyName(remap[base + 1])) {
++            return remap[base + 1];
++        }
++        return isEmptyName(remap[base]) ? null : remap[base];
++    }
++
++    private static boolean isEmptyName(@Nullable String name) {
++        return name == null || name.isEmpty();
++    }
++
+     /** @hide */
+     @VisibleForTesting
+     public static void initSystemDefaultTypefaces(Map<String, FontFamily[]> fallbacks,

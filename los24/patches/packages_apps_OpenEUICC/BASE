@@ -1,0 +1,4 @@
+repo: https://github.com/estkme-group/openeuicc
+path: packages/apps/OpenEUICC
+base commit: 2cbd7a1b3f2482003ace1583b64abf4015283e5a
+result tree: f92095d6ff2979d45380636036ef7198d7c54f12

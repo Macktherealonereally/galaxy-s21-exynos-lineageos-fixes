@@ -1,0 +1,78 @@
+From 8fa4374e494ad340b2868a4f74e8af939b893f82 Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Fri, 20 Nov 2026 21:04:05 +0100
+Subject: [PATCH 6/7] SystemUI: Add slanted preset groups to the default clock
+
+The default (Flex) clock offers two preset groups in the picker, round
+and sharp, each with the same seven weight/width steps. Google Sans Flex
+also has a slant axis (slnt 0 to -10) that the clock already supports
+on the lock screen, in AOD and in its animations, but no preset uses it.
+
+Add two more groups, round slanted and sharp slanted, built from the
+same BASE_PRESETS with slnt -10. Tapping the clock face in the picker
+now cycles round -> sharp -> round slanted -> sharp slanted, and the
+weight/width slider works the same in every group.
+
+The first two groups and BASE_PRESETS are unchanged, so saved clock
+settings still match the same group and preset (presets are matched by
+axis values, not by index).
+
+Change-Id: I8d5c1b7e0f3a4c2b9e6d1a7f5c3b8e2d4a6f0c91
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../shared/clocks/DefaultClockProvider.kt     |  5 +++++
+ .../clocks/controller/FlexClockController.kt  | 21 +++++++++++++++++--
+ 2 files changed, 24 insertions(+), 2 deletions(-)
+
+diff --git a/packages/SystemUI/customization/src/com/android/systemui/shared/clocks/DefaultClockProvider.kt b/packages/SystemUI/customization/src/com/android/systemui/shared/clocks/DefaultClockProvider.kt
+index 379a414206dac8eb28c476d6878fe028eacfcadc..33ad13bd384a998ff60cbbf98ea611bbdd66d58e 100644
+--- a/packages/SystemUI/customization/src/com/android/systemui/shared/clocks/DefaultClockProvider.kt
++++ b/packages/SystemUI/customization/src/com/android/systemui/shared/clocks/DefaultClockProvider.kt
+@@ -108,8 +108,13 @@ constructor(
+             presetConfig =
+                 AxisPresetConfig(
+                         listOf(
++                            // Groups 0 and 1 must stay first and in this order: the picker
++                            // labels group 0 as "round" and keeps the preset index on a tap.
+                             buildPresetGroup(resources, isRound = true),
+                             buildPresetGroup(resources, isRound = false),
++                            // Slanted (oblique) variants of the same weight/width presets.
++                            buildPresetGroup(resources, isRound = true, isSlanted = true),
++                            buildPresetGroup(resources, isRound = false, isSlanted = true),
+                         )
+                     )
+                     .let { cfg -> cfg.copy(current = cfg.findStyle(ClockAxisStyle(fontAxes))) },
+diff --git a/packages/SystemUI/customization/src/com/android/systemui/shared/clocks/controller/FlexClockController.kt b/packages/SystemUI/customization/src/com/android/systemui/shared/clocks/controller/FlexClockController.kt
+index 44b9139d2e572c70001b7e0d1cfc5bb98e5cd0a6..261e1f1d725867e7a9cb52ca9ff34e2fad826c66 100644
+--- a/packages/SystemUI/customization/src/com/android/systemui/shared/clocks/controller/FlexClockController.kt
++++ b/packages/SystemUI/customization/src/com/android/systemui/shared/clocks/controller/FlexClockController.kt
+@@ -214,10 +214,27 @@ class FlexClockController(
+                     it
+                 }
+ 
+-        fun buildPresetGroup(resources: Resources, isRound: Boolean): AxisPresetConfig.Group {
++        /**
++         * Builds one preset group from [BASE_PRESETS]. [isSlanted] uses the font's full slant
++         * (`slnt` -10, the slanted end of the Google Sans Flex axis). Every group has the same
++         * number of presets in the same weight/width order, as the picker keeps the preset index
++         * when it switches between groups.
++         */
++        fun buildPresetGroup(
++            resources: Resources,
++            isRound: Boolean,
++            isSlanted: Boolean = false,
++        ): AxisPresetConfig.Group {
+             val round = if (isRound) GSFAxes.ROUND.maxValue else GSFAxes.ROUND.minValue
++            val slant = if (isSlanted) GSFAxes.SLANT.maxValue else GSFAxes.SLANT.minValue
+             return AxisPresetConfig.Group(
+-                presets = BASE_PRESETS.map { it.copy { put(GSFAxes.ROUND, round) } },
++                presets =
++                    BASE_PRESETS.map {
++                        it.copy {
++                            put(GSFAxes.ROUND, round)
++                            put(GSFAxes.SLANT, slant)
++                        }
++                    },
+                 // TODO(b/395647577): Placeholder Icon; Replace or remove
+                 icon = resources.getDrawable(R.drawable.clock_default_thumbnail, null),
+             )

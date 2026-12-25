@@ -1,0 +1,2075 @@
+From 68a84f9d82ee8707fda6d10d6ec1d81770514467 Mon Sep 17 00:00:00 2001
+From: mst8981 <unformed8981@gmail.com>
+Date: Fri, 20 Mar 2026 14:34:02 +0900
+Subject: [PATCH 1/4] exynos: add EPIC AIDL implementation
+
+Originally, this was a HIDL implementation which was removed
+in commit [1]. But, it is still needed, so bring it back by
+converting it to AIDL.
+
+[1] https://review.lineageos.org/c/LineageOS/android_hardware_samsung_slsi-linaro_interfaces/+/462845
+
+Change-Id: Ifc5ec56cfa593222262b4a0a8479b6ac5d666b14
+---
+ epic/aidl/Android.bp                          |  31 +
+ .../vendor.samsung_slsi.hardware.epic/1/.hash |   1 +
+ .../hardware/epic/IEpicHandle.aidl            |  30 +
+ .../hardware/epic/IEpicRequest.aidl           |  38 ++
+ .../hardware/epic/IEpicHandle.aidl            |  30 +
+ .../hardware/epic/IEpicRequest.aidl           |  38 ++
+ epic/aidl/default/Android.bp                  |  35 ++
+ epic/aidl/default/EpicHandle.cpp              |  59 ++
+ epic/aidl/default/EpicHandle.h                |  38 ++
+ epic/aidl/default/EpicRequest.cpp             | 531 ++++++++++++++++++
+ epic/aidl/default/EpicRequest.h               |  98 ++++
+ epic/aidl/default/EpicType.h                  |  27 +
+ epic/aidl/default/epic-default.xml            |   7 +
+ epic/aidl/default/service.cpp                 |  31 +
+ ...ndor.samsung_slsi.hardware.epic-service.rc |   4 +
+ .../hardware/epic/IEpicHandle.aidl            |  14 +
+ .../hardware/epic/IEpicRequest.aidl           |  23 +
+ epic/epicoperator/Android.bp                  |  29 +
+ epic/epicoperator/EpicBaseOperator.cpp        |  41 ++
+ epic/epicoperator/EpicBaseOperator.h          |  30 +
+ epic/epicoperator/EpicCommonMultiOperator.cpp |  54 ++
+ epic/epicoperator/EpicCommonMultiOperator.h   |  24 +
+ epic/epicoperator/EpicCommonOperator.cpp      |  64 +++
+ epic/epicoperator/EpicCommonOperator.h        |  25 +
+ epic/epicoperator/EpicConnector.cpp           | 120 ++++
+ epic/epicoperator/EpicConnector.h             |  40 ++
+ epic/epicoperator/EpicEnum.h                  |  22 +
+ epic/epicoperator/EpicExportAPI.cpp           |  85 +++
+ .../EpicVideoDecodingOperator.cpp             |  35 ++
+ epic/epicoperator/EpicVideoDecodingOperator.h |  23 +
+ .../EpicVideoEncodingOperator.cpp             |  29 +
+ epic/epicoperator/EpicVideoEncodingOperator.h |  23 +
+ epic/epicoperator/IEpicOperator.h             |  17 +
+ epic/epicoperator/OperatorFactory.cpp         |  62 ++
+ epic/epicoperator/OperatorFactory.h           |  22 +
+ 35 files changed, 1780 insertions(+)
+ create mode 100644 epic/aidl/Android.bp
+ create mode 100644 epic/aidl/aidl_api/vendor.samsung_slsi.hardware.epic/1/.hash
+ create mode 100644 epic/aidl/aidl_api/vendor.samsung_slsi.hardware.epic/1/vendor/samsung_slsi/hardware/epic/IEpicHandle.aidl
+ create mode 100644 epic/aidl/aidl_api/vendor.samsung_slsi.hardware.epic/1/vendor/samsung_slsi/hardware/epic/IEpicRequest.aidl
+ create mode 100644 epic/aidl/aidl_api/vendor.samsung_slsi.hardware.epic/current/vendor/samsung_slsi/hardware/epic/IEpicHandle.aidl
+ create mode 100644 epic/aidl/aidl_api/vendor.samsung_slsi.hardware.epic/current/vendor/samsung_slsi/hardware/epic/IEpicRequest.aidl
+ create mode 100644 epic/aidl/default/Android.bp
+ create mode 100644 epic/aidl/default/EpicHandle.cpp
+ create mode 100644 epic/aidl/default/EpicHandle.h
+ create mode 100644 epic/aidl/default/EpicRequest.cpp
+ create mode 100644 epic/aidl/default/EpicRequest.h
+ create mode 100644 epic/aidl/default/EpicType.h
+ create mode 100644 epic/aidl/default/epic-default.xml
+ create mode 100644 epic/aidl/default/service.cpp
+ create mode 100644 epic/aidl/default/vendor.samsung_slsi.hardware.epic-service.rc
+ create mode 100644 epic/aidl/vendor/samsung_slsi/hardware/epic/IEpicHandle.aidl
+ create mode 100644 epic/aidl/vendor/samsung_slsi/hardware/epic/IEpicRequest.aidl
+ create mode 100644 epic/epicoperator/Android.bp
+ create mode 100644 epic/epicoperator/EpicBaseOperator.cpp
+ create mode 100644 epic/epicoperator/EpicBaseOperator.h
+ create mode 100644 epic/epicoperator/EpicCommonMultiOperator.cpp
+ create mode 100644 epic/epicoperator/EpicCommonMultiOperator.h
+ create mode 100644 epic/epicoperator/EpicCommonOperator.cpp
+ create mode 100644 epic/epicoperator/EpicCommonOperator.h
+ create mode 100644 epic/epicoperator/EpicConnector.cpp
+ create mode 100644 epic/epicoperator/EpicConnector.h
+ create mode 100644 epic/epicoperator/EpicEnum.h
+ create mode 100644 epic/epicoperator/EpicExportAPI.cpp
+ create mode 100644 epic/epicoperator/EpicVideoDecodingOperator.cpp
+ create mode 100644 epic/epicoperator/EpicVideoDecodingOperator.h
+ create mode 100644 epic/epicoperator/EpicVideoEncodingOperator.cpp
+ create mode 100644 epic/epicoperator/EpicVideoEncodingOperator.h
+ create mode 100644 epic/epicoperator/IEpicOperator.h
+ create mode 100644 epic/epicoperator/OperatorFactory.cpp
+ create mode 100644 epic/epicoperator/OperatorFactory.h
+
+diff --git a/epic/aidl/Android.bp b/epic/aidl/Android.bp
+new file mode 100644
+index 0000000000000000000000000000000000000000..1ad074cef392034969ad9b0affc61aca4687bd4c
+--- /dev/null
++++ b/epic/aidl/Android.bp
+@@ -0,0 +1,31 @@
++//
++// Copyright (C) 2026 The LineageOS Project
++//
++// SPDX-License-Identifier: Apache-2.0
++//
++
++aidl_interface {
++    name: "vendor.samsung_slsi.hardware.epic",
++    vendor: true,
++    srcs: ["vendor/samsung_slsi/hardware/epic/*.aidl"],
++    owner: "samsung",
++    stability: "vintf",
++    backend: {
++        cpp: {
++            enabled: false,
++        },
++        ndk: {
++            enabled: true,
++        },
++        java: {
++            enabled: true,
++        },
++    },
++    versions_with_info: [
++        {
++            version: "1",
++            imports: [],
++        },
++    ],
++    frozen: true,
++}
+diff --git a/epic/aidl/aidl_api/vendor.samsung_slsi.hardware.epic/1/.hash b/epic/aidl/aidl_api/vendor.samsung_slsi.hardware.epic/1/.hash
+new file mode 100644
+index 0000000000000000000000000000000000000000..c90189411155b84ad6d166c059cecfbb836a807c
+--- /dev/null
++++ b/epic/aidl/aidl_api/vendor.samsung_slsi.hardware.epic/1/.hash
+@@ -0,0 +1 @@
++da89bb7ccf8de30d1d8d2ca2249221f586ad061f
+diff --git a/epic/aidl/aidl_api/vendor.samsung_slsi.hardware.epic/1/vendor/samsung_slsi/hardware/epic/IEpicHandle.aidl b/epic/aidl/aidl_api/vendor.samsung_slsi.hardware.epic/1/vendor/samsung_slsi/hardware/epic/IEpicHandle.aidl
+new file mode 100644
+index 0000000000000000000000000000000000000000..39b3dc320aa5001eb9f89fbb0edd20684780ed98
+--- /dev/null
++++ b/epic/aidl/aidl_api/vendor.samsung_slsi.hardware.epic/1/vendor/samsung_slsi/hardware/epic/IEpicHandle.aidl
+@@ -0,0 +1,30 @@
++//
++// Copyright (C) 2026 The LineageOS Project
++//
++// SPDX-License-Identifier: Apache-2.0
++//
++///////////////////////////////////////////////////////////////////////////////
++// THIS FILE IS IMMUTABLE. DO NOT EDIT IN ANY CASE.                          //
++///////////////////////////////////////////////////////////////////////////////
++
++// This file is a snapshot of an AIDL file. Do not edit it manually. There are
++// two cases:
++// 1). this is a frozen version file - do not edit this in any case.
++// 2). this is a 'current' file. If you make a backwards compatible change to
++//     the interface (from the latest frozen version), the build system will
++//     prompt you to update this file with `m <name>-update-api`.
++//
++// You must not make a backward incompatible change to any AIDL file built
++// with the aidl_interface module type with versions property set. The module
++// type is used to build AIDL files in a way that they can be used across
++// independently updatable components of the system. If a device is shipped
++// with such a backward incompatible change, it has a high risk of breaking
++// later when a module using the interface is updated, e.g., Mainline modules.
++
++package vendor.samsung_slsi.hardware.epic;
++@VintfStability
++interface IEpicHandle {
++  void init(long request_handle);
++  long get_handle();
++  void diagonostic();
++}
+diff --git a/epic/aidl/aidl_api/vendor.samsung_slsi.hardware.epic/1/vendor/samsung_slsi/hardware/epic/IEpicRequest.aidl b/epic/aidl/aidl_api/vendor.samsung_slsi.hardware.epic/1/vendor/samsung_slsi/hardware/epic/IEpicRequest.aidl
+new file mode 100644
+index 0000000000000000000000000000000000000000..483fab017fd6d8349f03e4b07bb589d1c4cf81e1
+--- /dev/null
++++ b/epic/aidl/aidl_api/vendor.samsung_slsi.hardware.epic/1/vendor/samsung_slsi/hardware/epic/IEpicRequest.aidl
+@@ -0,0 +1,38 @@
++//
++// Copyright (C) 2026 The LineageOS Project
++//
++// SPDX-License-Identifier: Apache-2.0
++//
++///////////////////////////////////////////////////////////////////////////////
++// THIS FILE IS IMMUTABLE. DO NOT EDIT IN ANY CASE.                          //
++///////////////////////////////////////////////////////////////////////////////
++
++// This file is a snapshot of an AIDL file. Do not edit it manually. There are
++// two cases:
++// 1). this is a frozen version file - do not edit this in any case.
++// 2). this is a 'current' file. If you make a backwards compatible change to
++//     the interface (from the latest frozen version), the build system will
++//     prompt you to update this file with `m <name>-update-api`.
++//
++// You must not make a backward incompatible change to any AIDL file built
++// with the aidl_interface module type with versions property set. The module
++// type is used to build AIDL files in a way that they can be used across
++// independently updatable components of the system. If a device is shipped
++// with such a backward incompatible change, it has a high risk of breaking
++// later when a module using the interface is updated, e.g., Mainline modules.
++
++package vendor.samsung_slsi.hardware.epic;
++@VintfStability
++interface IEpicRequest {
++  vendor.samsung_slsi.hardware.epic.IEpicHandle init(int scenario_id);
++  vendor.samsung_slsi.hardware.epic.IEpicHandle init_multi(in int[] scenario_id_list);
++  int update_handle_id(vendor.samsung_slsi.hardware.epic.IEpicHandle req, String handle_id);
++  int acquire_lock(vendor.samsung_slsi.hardware.epic.IEpicHandle req);
++  int release_lock(vendor.samsung_slsi.hardware.epic.IEpicHandle req);
++  int acquire_lock_option(vendor.samsung_slsi.hardware.epic.IEpicHandle req, int value, int usec);
++  int acquire_lock_multi_option(vendor.samsung_slsi.hardware.epic.IEpicHandle req, in int[] value_list, in int[] usec_list);
++  int acquire_lock_conditional(vendor.samsung_slsi.hardware.epic.IEpicHandle req, String condition_name);
++  int release_lock_conditional(vendor.samsung_slsi.hardware.epic.IEpicHandle req, String condition_name);
++  int perf_hint(vendor.samsung_slsi.hardware.epic.IEpicHandle req, String name);
++  int hint_release(vendor.samsung_slsi.hardware.epic.IEpicHandle req, String name);
++}
+diff --git a/epic/aidl/aidl_api/vendor.samsung_slsi.hardware.epic/current/vendor/samsung_slsi/hardware/epic/IEpicHandle.aidl b/epic/aidl/aidl_api/vendor.samsung_slsi.hardware.epic/current/vendor/samsung_slsi/hardware/epic/IEpicHandle.aidl
+new file mode 100644
+index 0000000000000000000000000000000000000000..39b3dc320aa5001eb9f89fbb0edd20684780ed98
+--- /dev/null
++++ b/epic/aidl/aidl_api/vendor.samsung_slsi.hardware.epic/current/vendor/samsung_slsi/hardware/epic/IEpicHandle.aidl
+@@ -0,0 +1,30 @@
++//
++// Copyright (C) 2026 The LineageOS Project
++//
++// SPDX-License-Identifier: Apache-2.0
++//
++///////////////////////////////////////////////////////////////////////////////
++// THIS FILE IS IMMUTABLE. DO NOT EDIT IN ANY CASE.                          //
++///////////////////////////////////////////////////////////////////////////////
++
++// This file is a snapshot of an AIDL file. Do not edit it manually. There are
++// two cases:
++// 1). this is a frozen version file - do not edit this in any case.
++// 2). this is a 'current' file. If you make a backwards compatible change to
++//     the interface (from the latest frozen version), the build system will
++//     prompt you to update this file with `m <name>-update-api`.
++//
++// You must not make a backward incompatible change to any AIDL file built
++// with the aidl_interface module type with versions property set. The module
++// type is used to build AIDL files in a way that they can be used across
++// independently updatable components of the system. If a device is shipped
++// with such a backward incompatible change, it has a high risk of breaking
++// later when a module using the interface is updated, e.g., Mainline modules.
++
++package vendor.samsung_slsi.hardware.epic;
++@VintfStability
++interface IEpicHandle {
++  void init(long request_handle);
++  long get_handle();
++  void diagonostic();
++}
+diff --git a/epic/aidl/aidl_api/vendor.samsung_slsi.hardware.epic/current/vendor/samsung_slsi/hardware/epic/IEpicRequest.aidl b/epic/aidl/aidl_api/vendor.samsung_slsi.hardware.epic/current/vendor/samsung_slsi/hardware/epic/IEpicRequest.aidl
+new file mode 100644
+index 0000000000000000000000000000000000000000..483fab017fd6d8349f03e4b07bb589d1c4cf81e1
+--- /dev/null
++++ b/epic/aidl/aidl_api/vendor.samsung_slsi.hardware.epic/current/vendor/samsung_slsi/hardware/epic/IEpicRequest.aidl
+@@ -0,0 +1,38 @@
++//
++// Copyright (C) 2026 The LineageOS Project
++//
++// SPDX-License-Identifier: Apache-2.0
++//
++///////////////////////////////////////////////////////////////////////////////
++// THIS FILE IS IMMUTABLE. DO NOT EDIT IN ANY CASE.                          //
++///////////////////////////////////////////////////////////////////////////////
++
++// This file is a snapshot of an AIDL file. Do not edit it manually. There are
++// two cases:
++// 1). this is a frozen version file - do not edit this in any case.
++// 2). this is a 'current' file. If you make a backwards compatible change to
++//     the interface (from the latest frozen version), the build system will
++//     prompt you to update this file with `m <name>-update-api`.
++//
++// You must not make a backward incompatible change to any AIDL file built
++// with the aidl_interface module type with versions property set. The module
++// type is used to build AIDL files in a way that they can be used across
++// independently updatable components of the system. If a device is shipped
++// with such a backward incompatible change, it has a high risk of breaking
++// later when a module using the interface is updated, e.g., Mainline modules.
++
++package vendor.samsung_slsi.hardware.epic;
++@VintfStability
++interface IEpicRequest {
++  vendor.samsung_slsi.hardware.epic.IEpicHandle init(int scenario_id);
++  vendor.samsung_slsi.hardware.epic.IEpicHandle init_multi(in int[] scenario_id_list);
++  int update_handle_id(vendor.samsung_slsi.hardware.epic.IEpicHandle req, String handle_id);
++  int acquire_lock(vendor.samsung_slsi.hardware.epic.IEpicHandle req);
++  int release_lock(vendor.samsung_slsi.hardware.epic.IEpicHandle req);
++  int acquire_lock_option(vendor.samsung_slsi.hardware.epic.IEpicHandle req, int value, int usec);
++  int acquire_lock_multi_option(vendor.samsung_slsi.hardware.epic.IEpicHandle req, in int[] value_list, in int[] usec_list);
++  int acquire_lock_conditional(vendor.samsung_slsi.hardware.epic.IEpicHandle req, String condition_name);
++  int release_lock_conditional(vendor.samsung_slsi.hardware.epic.IEpicHandle req, String condition_name);
++  int perf_hint(vendor.samsung_slsi.hardware.epic.IEpicHandle req, String name);
++  int hint_release(vendor.samsung_slsi.hardware.epic.IEpicHandle req, String name);
++}
+diff --git a/epic/aidl/default/Android.bp b/epic/aidl/default/Android.bp
+new file mode 100644
+index 0000000000000000000000000000000000000000..84ee1f666874573e4af285f4b0a0b9b193b3d9fd
+--- /dev/null
++++ b/epic/aidl/default/Android.bp
+@@ -0,0 +1,35 @@
++//
++// Copyright (C) 2026 The LineageOS Project
++//
++// SPDX-License-Identifier: Apache-2.0
++//
++
++cc_library_shared {
++    name: "vendor.samsung_slsi.hardware.epic-impl",
++    proprietary: true,
++    srcs: [
++        "EpicRequest.cpp",
++        "EpicHandle.cpp",
++    ],
++    shared_libs: [
++        "libbase",
++        "libbinder_ndk",
++        "vendor.samsung_slsi.hardware.epic-V1-ndk",
++    ],
++}
++
++cc_binary {
++    name: "vendor.samsung_slsi.hardware.epic-service",
++    init_rc: ["vendor.samsung_slsi.hardware.epic-service.rc"],
++    vintf_fragments: ["epic-default.xml"],
++    relative_install_path: "hw",
++    proprietary: true,
++    srcs: ["service.cpp"],
++    shared_libs: [
++        "libbase",
++        "libbinder_ndk",
++        "libsync",
++        "vendor.samsung_slsi.hardware.epic-impl",
++        "vendor.samsung_slsi.hardware.epic-V1-ndk",
++    ],
++}
+diff --git a/epic/aidl/default/EpicHandle.cpp b/epic/aidl/default/EpicHandle.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..ec773b2a72d07981cf9fa480905dc6fbff5eb22d
+--- /dev/null
++++ b/epic/aidl/default/EpicHandle.cpp
+@@ -0,0 +1,59 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include "EpicHandle.h"
++
++namespace aidl {
++namespace vendor {
++namespace samsung_slsi {
++namespace hardware {
++namespace epic {
++
++EpicHandle::EpicHandle() :
++    mReqHandle(0),
++    pfn_free_request(nullptr)
++{
++}
++
++EpicHandle::~EpicHandle()
++{
++    if (mReqHandle == 0)
++        return;
++
++    if (pfn_free_request != nullptr)
++    {
++        pfn_free_request(mReqHandle);
++    }
++}
++
++ndk::ScopedAStatus EpicHandle::init(int64_t request_handle)
++{
++    mReqHandle = request_handle;
++    return ndk::ScopedAStatus::ok();
++}
++
++ndk::ScopedAStatus EpicHandle::get_handle(int64_t* _aidl_return)
++{
++    *_aidl_return = mReqHandle;
++    return ndk::ScopedAStatus::ok();
++}
++
++ndk::ScopedAStatus EpicHandle::diagonostic()
++{
++    return ndk::ScopedAStatus::ok();
++}
++
++ndk::ScopedAStatus EpicHandle::set_pfn_finalize(free_request_t pfn)
++{
++    pfn_free_request = pfn;
++    return ndk::ScopedAStatus::ok();
++}
++
++}  // namespace epic
++}  // namespace hardware
++}  // namespace samsung_slsi
++}  // namespace vendor
++}  // namespace aidl
+diff --git a/epic/aidl/default/EpicHandle.h b/epic/aidl/default/EpicHandle.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..74884fcd74847d3234daba7df397a59597d9e122
+--- /dev/null
++++ b/epic/aidl/default/EpicHandle.h
+@@ -0,0 +1,38 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#ifndef VENDOR_SAMSUNG_SLSI_HARDWARE_EPIC_EPICHANDLE_H
++#define VENDOR_SAMSUNG_SLSI_HARDWARE_EPIC_EPICHANDLE_H
++
++#include <aidl/vendor/samsung_slsi/hardware/epic/BnEpicHandle.h>
++
++#include "EpicType.h"
++
++namespace aidl {
++namespace vendor {
++namespace samsung_slsi {
++namespace hardware {
++namespace epic {
++
++class EpicHandle : public BnEpicHandle {
++public:
++    EpicHandle();
++    virtual ~EpicHandle();
++    ndk::ScopedAStatus init(int64_t request_handle) override;
++    ndk::ScopedAStatus get_handle(int64_t* _aidl_return) override;
++    ndk::ScopedAStatus diagonostic() override;
++    ndk::ScopedAStatus set_pfn_finalize(free_request_t pfn);
++    int64_t mReqHandle;
++    free_request_t pfn_free_request;
++};
++
++}  // namespace epic
++}  // namespace hardware
++}  // namespace samsung_slsi
++}  // namespace vendor
++}  // namespace aidl
++
++#endif  // VENDOR_SAMSUNG_SLSI_HARDWARE_EPIC_EPICHANDLE_H
+diff --git a/epic/aidl/default/EpicRequest.cpp b/epic/aidl/default/EpicRequest.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..2c690c319828f84d631cd63751734bc316e3dd81
+--- /dev/null
++++ b/epic/aidl/default/EpicRequest.cpp
+@@ -0,0 +1,531 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include "EpicRequest.h"
++#include "EpicHandle.h"
++
++#include <chrono>
++#include <thread>
++#include <sstream>
++
++#include <dlfcn.h>
++#include <unistd.h>
++#include <sys/file.h>
++#include <sys/stat.h>
++#include <sys/sendfile.h>
++#include <android-base/logging.h>
++
++namespace aidl {
++namespace vendor {
++namespace samsung_slsi {
++namespace hardware {
++namespace epic {
++
++EpicRequest::EpicRequest() :
++    so_handle(nullptr)
++{
++    if (sizeof(long) == sizeof(int))
++        so_handle = dlopen("/vendor/lib/libepic_helper.so", RTLD_NOW);
++    else
++        so_handle = dlopen("/vendor/lib64/libepic_helper.so", RTLD_NOW);
++
++    if (so_handle == nullptr) {
++        pfn_init                 = nullptr;
++        pfn_term                 = nullptr;
++        pfn_alloc_request        = nullptr;
++        pfn_alloc_multi_request  = nullptr;
++        pfn_update_handle        = nullptr;
++        pfn_free_request         = nullptr;
++        pfn_acquire              = nullptr;
++        pfn_acquire_option       = nullptr;
++        pfn_acquire_multi_option = nullptr;
++        pfn_release              = nullptr;
++        pfn_acquire_conditional  = nullptr;
++        pfn_release_conditional  = nullptr;
++        pfn_hint                 = nullptr;
++        pfn_hint_release         = nullptr;
++        pfn_dump                 = nullptr;
++        return;
++    }
++
++    pfn_init                 = (init_t)dlsym(so_handle, "epic_init");
++    pfn_term                 = (term_t)dlsym(so_handle, "epic_term");
++    pfn_alloc_request        = (alloc_request_t)dlsym(so_handle, "epic_alloc_request_internal");
++    pfn_alloc_multi_request  = (alloc_multi_request_t)dlsym(so_handle, "epic_alloc_multi_request_internal");
++    pfn_update_handle        = (update_handle_t)dlsym(so_handle, "epic_update_handle_id_internal");
++    pfn_free_request         = (free_request_t)dlsym(so_handle, "epic_free_request_internal");
++    pfn_acquire              = (acquire_t)dlsym(so_handle, "epic_acquire_internal");
++    pfn_acquire_option       = (acquire_option_t)dlsym(so_handle, "epic_acquire_option_internal");
++    pfn_acquire_multi_option = (acquire_multi_option_t)dlsym(so_handle, "epic_acquire_multi_option_internal");
++    pfn_acquire_conditional  = (acquire_conditional_t)dlsym(so_handle, "epic_acquire_conditional_internal");
++    pfn_release_conditional  = (release_conditional_t)dlsym(so_handle, "epic_release_conditional_internal");
++    pfn_hint                 = (hint_t)dlsym(so_handle, "epic_perf_hint_internal");
++    pfn_hint_release         = (hint_t)dlsym(so_handle, "epic_hint_release_internal");
++    pfn_release              = (release_t)dlsym(so_handle, "epic_release_internal");
++    pfn_dump                 = (dump_t)dlsym(so_handle, "epic_request_dumpstate_internal");
++
++    if (pfn_init != nullptr)
++        pfn_init();
++}
++
++EpicRequest::~EpicRequest()
++{
++    if (pfn_term != nullptr)
++        pfn_term();
++
++    if (so_handle != nullptr)
++        dlclose(so_handle);
++}
++
++ndk::ScopedAStatus EpicRequest::init(int32_t scenario_id,
++                                     std::shared_ptr<IEpicHandle>* _aidl_return)
++{
++    if (pfn_alloc_request == nullptr)
++    {
++        *_aidl_return = nullptr;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
++    }
++
++    handleType req_handle = pfn_alloc_request(scenario_id);
++
++    std::shared_ptr<EpicHandle> ret_instance = ndk::SharedRefBase::make<EpicHandle>();
++    ret_instance->set_pfn_finalize(pfn_free_request);
++    ret_instance->init(req_handle);
++
++    *_aidl_return = ret_instance;
++    return ndk::ScopedAStatus::ok();
++}
++
++ndk::ScopedAStatus EpicRequest::init_multi(const std::vector<int32_t>& scenario_id_list,
++                                           std::shared_ptr<IEpicHandle>* _aidl_return)
++{
++    if (pfn_alloc_multi_request == nullptr)
++    {
++        *_aidl_return = nullptr;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
++    }
++
++    handleType req_handle = pfn_alloc_multi_request(scenario_id_list.data(),
++                                                    scenario_id_list.size());
++
++    std::shared_ptr<EpicHandle> ret_instance = ndk::SharedRefBase::make<EpicHandle>();
++    ret_instance->set_pfn_finalize(pfn_free_request);
++    ret_instance->init(req_handle);
++
++    *_aidl_return = ret_instance;
++    return ndk::ScopedAStatus::ok();
++}
++
++ndk::ScopedAStatus EpicRequest::update_handle_id(const std::shared_ptr<IEpicHandle>& handle,
++                                                const std::string& handle_id,
++                                                int32_t* _aidl_return)
++{
++    if (handle == nullptr)
++    {
++        *_aidl_return = 0;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
++    }
++
++    int64_t req_handle_val = 0;
++    auto status = handle->get_handle(&req_handle_val);
++    if (!status.isOk())
++    {
++        *_aidl_return = 0;
++        return status;
++    }
++
++    handleType req_handle = (handleType)req_handle_val;
++    if (req_handle == 0)
++    {
++        *_aidl_return = 0;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_STATE);
++    }
++
++    if (pfn_update_handle == nullptr)
++    {
++        *_aidl_return = 0;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
++    }
++
++    pfn_update_handle(req_handle, handle_id.c_str());
++    *_aidl_return = 1;
++
++    return ndk::ScopedAStatus::ok();
++}
++
++ndk::ScopedAStatus EpicRequest::acquire_lock(const std::shared_ptr<IEpicHandle>& handle,
++                                            int32_t* _aidl_return)
++{
++    if (handle == nullptr) {
++        *_aidl_return = 0;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
++    }
++
++    int64_t req_handle_val = 0;
++    auto status = handle->get_handle(&req_handle_val);
++    if (!status.isOk())
++    {
++        *_aidl_return = 0;
++        return status;
++    }
++
++    handleType req_handle = (handleType)req_handle_val;
++    if (req_handle == 0)
++    {
++        *_aidl_return = 0;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_STATE);
++    }
++
++    if (pfn_acquire == nullptr)
++    {
++        *_aidl_return = 0;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
++    }
++
++    *_aidl_return = (int32_t)pfn_acquire(req_handle);
++    return ndk::ScopedAStatus::ok();
++}
++
++ndk::ScopedAStatus EpicRequest::release_lock(const std::shared_ptr<IEpicHandle>& handle,
++                                            int32_t* _aidl_return)
++{
++    if (handle == nullptr)
++    {
++        *_aidl_return = 0;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
++    }
++
++    int64_t req_handle_val = 0;
++    auto status = handle->get_handle(&req_handle_val);
++    if (!status.isOk())
++    {
++        *_aidl_return = 0;
++        return status;
++    }
++
++    handleType req_handle = (handleType)req_handle_val;
++    if (req_handle == 0)
++    {
++        *_aidl_return = 0;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_STATE);
++    }
++
++    if (pfn_release == nullptr)
++    {
++        *_aidl_return = 0;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
++    }
++
++    *_aidl_return = (int32_t)pfn_release(req_handle);
++    return ndk::ScopedAStatus::ok();
++}
++
++ndk::ScopedAStatus EpicRequest::acquire_lock_option(const std::shared_ptr<IEpicHandle>& handle,
++                                                    int32_t value, int32_t usec,
++                                                    int32_t* _aidl_return)
++{
++    if (handle == nullptr)
++    {
++        *_aidl_return = 0;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
++    }
++
++    int64_t req_handle_val = 0;
++    auto status = handle->get_handle(&req_handle_val);
++    if (!status.isOk())
++    {
++        *_aidl_return = 0;
++        return status;
++    }
++
++    handleType req_handle = (handleType)req_handle_val;
++    if (req_handle == 0)
++    {
++        *_aidl_return = 0;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_STATE);
++    }
++
++    if (pfn_acquire_option == nullptr)
++    {
++        *_aidl_return = 0;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
++    }
++
++    *_aidl_return = (int32_t)pfn_acquire_option(req_handle, (unsigned int)value, (unsigned int)usec);
++    return ndk::ScopedAStatus::ok();
++}
++
++ndk::ScopedAStatus EpicRequest::acquire_lock_multi_option(const std::shared_ptr<IEpicHandle>& handle,
++                                                        const std::vector<int32_t>& value_list,
++                                                        const std::vector<int32_t>& usec_list,
++                                                        int32_t* _aidl_return)
++{
++    if (handle == nullptr)
++    {
++        *_aidl_return = 0;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
++    }
++
++    if (value_list.size() != usec_list.size())
++    {
++        *_aidl_return = 0;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
++    }
++
++    int64_t req_handle_val = 0;
++    auto status = handle->get_handle(&req_handle_val);
++    if (!status.isOk())
++    {
++        *_aidl_return = 0;
++        return status;
++    }
++
++    handleType req_handle = (handleType)req_handle_val;
++    if (req_handle == 0)
++    {
++        *_aidl_return = 0;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_STATE);
++    }
++
++    if (pfn_acquire_multi_option == nullptr)
++    {
++        *_aidl_return = 0;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
++    }
++
++    std::vector<uint32_t> uvalue(value_list.begin(), value_list.end());
++    std::vector<uint32_t> uusec(usec_list.begin(), usec_list.end());
++
++    *_aidl_return = (int32_t)pfn_acquire_multi_option(req_handle,
++                                                    uvalue.data(),
++                                                    uusec.data(),
++                                                    uvalue.size());
++    return ndk::ScopedAStatus::ok();
++}
++
++ndk::ScopedAStatus EpicRequest::acquire_lock_conditional(const std::shared_ptr<IEpicHandle>& handle,
++                                                        const std::string& condition_name,
++                                                        int32_t* _aidl_return)
++{
++    if (handle == nullptr)
++    {
++        *_aidl_return = 0;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
++    }
++
++    int64_t req_handle_val = 0;
++    auto status = handle->get_handle(&req_handle_val);
++    if (!status.isOk())
++    {
++        *_aidl_return = 0;
++        return status;
++    }
++
++    handleType req_handle = (handleType)req_handle_val;
++    if (req_handle == 0)
++    {
++        *_aidl_return = 0;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_STATE);
++    }
++
++    if (pfn_acquire_conditional == nullptr)
++    {
++        *_aidl_return = 0;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
++    }
++    *_aidl_return = (int32_t)pfn_acquire_conditional(req_handle,
++                                                    condition_name.c_str(),
++                                                    condition_name.size());
++    return ndk::ScopedAStatus::ok();
++}
++
++ndk::ScopedAStatus EpicRequest::release_lock_conditional(const std::shared_ptr<IEpicHandle>& handle,
++                                                        const std::string& condition_name,
++                                                        int32_t* _aidl_return)
++{
++    if (handle == nullptr)
++    {
++        *_aidl_return = 0;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
++    }
++
++    int64_t req_handle_val = 0;
++    auto status = handle->get_handle(&req_handle_val);
++    if (!status.isOk())
++    {
++        *_aidl_return = 0;
++        return status;
++    }
++
++    handleType req_handle = (handleType)req_handle_val;
++    if (req_handle == 0)
++    {
++        *_aidl_return = 0;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_STATE);
++    }
++
++    if (pfn_release_conditional == nullptr)
++    {
++        *_aidl_return = 0;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
++    }
++
++    *_aidl_return = (int32_t)pfn_release_conditional(req_handle,
++                                                    condition_name.c_str(),
++                                                    condition_name.size());
++    return ndk::ScopedAStatus::ok();
++}
++
++ndk::ScopedAStatus EpicRequest::perf_hint(const std::shared_ptr<IEpicHandle>& handle,
++                                            const std::string& name,
++                                            int32_t* _aidl_return)
++{
++    if (handle == nullptr)
++    {
++        *_aidl_return = 0;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
++    }
++
++    int64_t req_handle_val = 0;
++    auto status = handle->get_handle(&req_handle_val);
++    if (!status.isOk())
++    {
++        *_aidl_return = 0;
++        return status;
++    }
++
++    handleType req_handle = (handleType)req_handle_val;
++    if (req_handle == 0)
++    {
++        *_aidl_return = 0;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_STATE);
++    }
++
++    if (pfn_hint == nullptr)
++    {
++        *_aidl_return = 0;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
++    }
++
++    *_aidl_return = (int32_t)pfn_hint(req_handle, name.c_str(), name.size());
++    return ndk::ScopedAStatus::ok();
++}
++
++ndk::ScopedAStatus EpicRequest::hint_release(const std::shared_ptr<IEpicHandle>& handle,
++                                                const std::string& name,
++                                                int32_t* _aidl_return)
++{
++    if (handle == nullptr)
++    {
++        *_aidl_return = 0;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_ARGUMENT);
++    }
++
++    int64_t req_handle_val = 0;
++    auto status = handle->get_handle(&req_handle_val);
++    if (!status.isOk())
++    {
++        *_aidl_return = 0;
++        return status;
++    }
++
++    handleType req_handle = (handleType)req_handle_val;
++    if (req_handle == 0)
++    {
++        *_aidl_return = 0;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_ILLEGAL_STATE);
++    }
++
++    if (pfn_hint_release == nullptr)
++    {
++        *_aidl_return = 0;
++        return ndk::ScopedAStatus::fromExceptionCode(EX_UNSUPPORTED_OPERATION);
++    }
++
++    *_aidl_return = (int32_t)pfn_hint_release(req_handle, name.c_str(), name.size());
++    return ndk::ScopedAStatus::ok();
++}
++
++binder_status_t EpicRequest::dump(int fd, const char**, uint32_t)
++{
++    if (pfn_dump == nullptr || pfn_alloc_request == nullptr)
++        return STATUS_OK;
++
++    std::string path_dump =
++            std::string(PATH_DIR_DUMP) + PATH_FILE_DUMP;
++
++    handleType req_handle = pfn_alloc_request(0);
++    if (req_handle == 0)
++        return STATUS_OK;
++
++    auto handle_guard = std::unique_ptr<void, std::function<void(void*)>>(
++        reinterpret_cast<void*>(req_handle),
++        [&](void*) {
++            if (pfn_free_request != nullptr)
++                pfn_free_request(req_handle);
++        }
++    );
++    pfn_dump(req_handle, path_dump.c_str(), path_dump.length());
++    std::this_thread::sleep_for(std::chrono::milliseconds(100));
++
++    int requestDumpFd = -1;
++    for (int i = 0; i < MAX_TRIES_DUMP; ++i)
++    {
++        requestDumpFd = open(path_dump.c_str(), O_RDONLY);
++        if (requestDumpFd >= 0)
++            break;
++        std::this_thread::sleep_for(std::chrono::milliseconds(5));
++    }
++    if (requestDumpFd < 0)
++        return STATUS_OK;
++
++    bool lockHeld = false;
++    for (int i = 0; i < MAX_TRIES_DUMP; ++i)
++    {
++        if (flock(requestDumpFd, LOCK_EX) == 0)
++        {
++            lockHeld = true;
++            break;
++        }
++        std::this_thread::sleep_for(std::chrono::milliseconds(5));
++    }
++
++    if (!lockHeld)
++    {
++        close(requestDumpFd);
++        return STATUS_OK;
++    }
++
++    off_t file_size = lseek(requestDumpFd, 0, SEEK_END);
++    if (file_size <= 0)
++    {
++        flock(requestDumpFd, LOCK_UN);
++        close(requestDumpFd);
++        return STATUS_OK;
++    }
++
++    lseek(requestDumpFd, 0, SEEK_SET);
++    if (sendfile(fd, requestDumpFd, 0, file_size) < 0)
++    {
++        LOG(ERROR) << "Failed to send dump file";
++    }
++
++    if (flock(requestDumpFd, LOCK_UN) == -1)
++    {
++        LOG(ERROR) << "Failed to unlock file";
++    }
++
++    close(requestDumpFd);
++    unlink(path_dump.c_str());
++
++    return STATUS_OK;
++}
++
++}  // namespace epic
++}  // namespace hardware
++}  // namespace samsung_slsi
++}  // namespace vendor
++}  // namespace aidl
+diff --git a/epic/aidl/default/EpicRequest.h b/epic/aidl/default/EpicRequest.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..af6743568a971c446b6148d62093848513c0e047
+--- /dev/null
++++ b/epic/aidl/default/EpicRequest.h
+@@ -0,0 +1,98 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#ifndef VENDOR_SAMSUNG_SLSI_HARDWARE_EPIC_EPICREQUEST_H
++#define VENDOR_SAMSUNG_SLSI_HARDWARE_EPIC_EPICREQUEST_H
++
++#include <aidl/vendor/samsung_slsi/hardware/epic/BnEpicRequest.h>
++#include <aidl/vendor/samsung_slsi/hardware/epic/IEpicHandle.h>
++
++#include "EpicType.h"
++
++namespace aidl {
++namespace vendor {
++namespace samsung_slsi {
++namespace hardware {
++namespace epic {
++
++struct EpicRequest : public BnEpicRequest {
++    EpicRequest();
++    virtual ~EpicRequest();
++
++    ndk::ScopedAStatus init(int32_t scenario_id,
++                            std::shared_ptr<IEpicHandle>* _aidl_return) override;
++
++    ndk::ScopedAStatus init_multi(const std::vector<int32_t>& scenario_id_list,
++                                  std::shared_ptr<IEpicHandle>* _aidl_return) override;
++
++    ndk::ScopedAStatus update_handle_id(const std::shared_ptr<IEpicHandle>& handle,
++                                        const std::string& handle_id,
++                                        int32_t* _aidl_return) override;
++
++    ndk::ScopedAStatus acquire_lock(const std::shared_ptr<IEpicHandle>& handle,
++                                    int32_t* _aidl_return) override;
++
++    ndk::ScopedAStatus release_lock(const std::shared_ptr<IEpicHandle>& handle,
++                                    int32_t* _aidl_return) override;
++
++    ndk::ScopedAStatus acquire_lock_option(const std::shared_ptr<IEpicHandle>& handle,
++                                           int32_t value,
++                                           int32_t usec,
++                                           int32_t* _aidl_return) override;
++
++    ndk::ScopedAStatus acquire_lock_multi_option(const std::shared_ptr<IEpicHandle>& handle,
++                                                 const std::vector<int32_t>& value_list,
++                                                 const std::vector<int32_t>& usec_list,
++                                                 int32_t* _aidl_return) override;
++
++    ndk::ScopedAStatus acquire_lock_conditional(const std::shared_ptr<IEpicHandle>& handle,
++                                                const std::string& condition_name,
++                                                int32_t* _aidl_return) override;
++
++    ndk::ScopedAStatus release_lock_conditional(const std::shared_ptr<IEpicHandle>& handle,
++                                                const std::string& condition_name,
++                                                int32_t* _aidl_return) override;
++
++    ndk::ScopedAStatus perf_hint(const std::shared_ptr<IEpicHandle>& handle,
++                                 const std::string& name,
++                                 int32_t* _aidl_return) override;
++
++    ndk::ScopedAStatus hint_release(const std::shared_ptr<IEpicHandle>& handle,
++                                    const std::string& name,
++                                    int32_t* _aidl_return) override;
++
++    binder_status_t dump(int fd, const char** args, uint32_t numArgs) override;
++
++    void *so_handle;
++
++    init_t               pfn_init;
++    term_t               pfn_term;
++    alloc_request_t      pfn_alloc_request;
++    alloc_multi_request_t pfn_alloc_multi_request;
++    update_handle_t      pfn_update_handle;
++    free_request_t       pfn_free_request;
++    acquire_t            pfn_acquire;
++    acquire_option_t     pfn_acquire_option;
++    acquire_multi_option_t pfn_acquire_multi_option;
++    acquire_conditional_t pfn_acquire_conditional;
++    release_conditional_t pfn_release_conditional;
++    hint_t               pfn_hint;
++    hint_t               pfn_hint_release;
++    release_t            pfn_release;
++    dump_t               pfn_dump;
++
++    constexpr static const char *PATH_DIR_DUMP  = "/data/vendor/epic/";
++    constexpr static const char *PATH_FILE_DUMP = "epic.dump";
++    constexpr static const int   MAX_TRIES_DUMP = 1000;
++};
++
++}  // namespace epic
++}  // namespace hardware
++}  // namespace samsung_slsi
++}  // namespace vendor
++}  // namespace aidl
++
++#endif  // VENDOR_SAMSUNG_SLSI_HARDWARE_EPIC_EPICREQUEST_H
+diff --git a/epic/aidl/default/EpicType.h b/epic/aidl/default/EpicType.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..c24514b338d1bb8607f14111be4f5172c46f5c8f
+--- /dev/null
++++ b/epic/aidl/default/EpicType.h
+@@ -0,0 +1,27 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#ifndef VENDOR_SAMSUNG_SLSI_HARDWARE_EPIC_V1_0_EPICTYPE_H
++#define VENDOR_SAMSUNG_SLSI_HARDWARE_EPIC_V1_0_EPICTYPE_H
++
++typedef long handleType;
++typedef void (*init_t)();
++typedef void (*term_t)();
++typedef handleType (*alloc_request_t)(int);
++typedef handleType (*alloc_multi_request_t)(const int[], int);
++typedef void (*update_handle_t)(handleType, const char *);
++typedef void (*free_request_t)(handleType);
++typedef bool (*acquire_t)(handleType);
++typedef bool (*release_t)(handleType);
++typedef bool (*acquire_option_t)(handleType, unsigned int, unsigned int);
++typedef bool (*acquire_multi_option_t)(handleType, const unsigned int [], const unsigned int [], int len);
++typedef bool (*acquire_conditional_t)(handleType, const char *, ssize_t);
++typedef bool (*release_conditional_t)(handleType, const char *, ssize_t);
++typedef bool (*hint_t)(handleType, const char *, ssize_t);
++typedef bool (*hint_release_t)(handleType, const char *, ssize_t);
++typedef bool (*dump_t)(handleType, const char *, ssize_t);
++
++#endif
+diff --git a/epic/aidl/default/epic-default.xml b/epic/aidl/default/epic-default.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..b5481d2f6ef3d942423d3f87000fbd058a472ba0
+--- /dev/null
++++ b/epic/aidl/default/epic-default.xml
+@@ -0,0 +1,7 @@
++<manifest version="1.0" type="device">
++    <hal format="aidl">
++        <name>vendor.samsung_slsi.hardware.epic</name>
++        <version>1</version>
++        <fqname>IEpicRequest/default</fqname>
++    </hal>
++</manifest>
+diff --git a/epic/aidl/default/service.cpp b/epic/aidl/default/service.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..4c3c9621c4a8866ae9d952e46488f8f3359227a4
+--- /dev/null
++++ b/epic/aidl/default/service.cpp
+@@ -0,0 +1,31 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include <android-base/logging.h>
++#include <android/binder_manager.h>
++#include <android/binder_process.h>
++
++#include "EpicRequest.h"
++
++using aidl::vendor::samsung_slsi::hardware::epic::EpicRequest;
++
++int main()
++{
++    ABinderProcess_setThreadPoolMaxThreadCount(0);
++    std::shared_ptr<EpicRequest> service = ndk::SharedRefBase::make<EpicRequest>();
++
++    const std::string instance = std::string() + EpicRequest::descriptor + "/default";
++    binder_status_t status = AServiceManager_addService(service->asBinder().get(), instance.c_str());
++    if (status != STATUS_OK)
++    {
++        LOG(ERROR) << "Failed to register Epic service: " << status;
++        return EXIT_FAILURE;
++    }
++    LOG(INFO) << "Epic Service started!";
++
++    ABinderProcess_joinThreadPool();
++    return EXIT_FAILURE; // should not reach
++}
+diff --git a/epic/aidl/default/vendor.samsung_slsi.hardware.epic-service.rc b/epic/aidl/default/vendor.samsung_slsi.hardware.epic-service.rc
+new file mode 100644
+index 0000000000000000000000000000000000000000..61bb03b9a8d460e1a111b5ba454b01a0d55cef1a
+--- /dev/null
++++ b/epic/aidl/default/vendor.samsung_slsi.hardware.epic-service.rc
+@@ -0,0 +1,4 @@
++service epic_service /vendor/bin/hw/vendor.samsung_slsi.hardware.epic-service
++    class hal
++    user system
++    group system
+diff --git a/epic/aidl/vendor/samsung_slsi/hardware/epic/IEpicHandle.aidl b/epic/aidl/vendor/samsung_slsi/hardware/epic/IEpicHandle.aidl
+new file mode 100644
+index 0000000000000000000000000000000000000000..fa09bfe6cd273f3f225b84f48a69857e8b3dae0d
+--- /dev/null
++++ b/epic/aidl/vendor/samsung_slsi/hardware/epic/IEpicHandle.aidl
+@@ -0,0 +1,14 @@
++//
++// Copyright (C) 2026 The LineageOS Project
++//
++// SPDX-License-Identifier: Apache-2.0
++//
++
++package vendor.samsung_slsi.hardware.epic;
++
++@VintfStability
++interface IEpicHandle {
++    void init(long request_handle);
++    long get_handle();
++    void diagonostic();
++}
+diff --git a/epic/aidl/vendor/samsung_slsi/hardware/epic/IEpicRequest.aidl b/epic/aidl/vendor/samsung_slsi/hardware/epic/IEpicRequest.aidl
+new file mode 100644
+index 0000000000000000000000000000000000000000..2a784f2e3f9710b3e1fa7e3939f4bc7649bd928e
+--- /dev/null
++++ b/epic/aidl/vendor/samsung_slsi/hardware/epic/IEpicRequest.aidl
+@@ -0,0 +1,23 @@
++//
++// Copyright (C) 2026 The LineageOS Project
++//
++// SPDX-License-Identifier: Apache-2.0
++//
++
++package vendor.samsung_slsi.hardware.epic;
++import vendor.samsung_slsi.hardware.epic.IEpicHandle;
++
++@VintfStability
++interface IEpicRequest {
++    IEpicHandle init(int scenario_id);
++    IEpicHandle init_multi(in int[] scenario_id_list);
++    int update_handle_id(IEpicHandle req, String handle_id);
++    int acquire_lock(IEpicHandle req);
++    int release_lock(IEpicHandle req);
++    int acquire_lock_option(IEpicHandle req, int value, int usec);
++    int acquire_lock_multi_option(IEpicHandle req, in int[] value_list, in int[] usec_list);
++    int acquire_lock_conditional(IEpicHandle req, String condition_name);
++    int release_lock_conditional(IEpicHandle req, String condition_name);
++    int perf_hint(IEpicHandle req, String name);
++    int hint_release(IEpicHandle req, String name);
++}
+diff --git a/epic/epicoperator/Android.bp b/epic/epicoperator/Android.bp
+new file mode 100644
+index 0000000000000000000000000000000000000000..78eb7761ffb295b8d8577b4c28adb9914c259e88
+--- /dev/null
++++ b/epic/epicoperator/Android.bp
+@@ -0,0 +1,29 @@
++//
++// Copyright (C) 2026 The LineageOS Project
++//
++// SPDX-License-Identifier: Apache-2.0
++//
++
++cc_library {
++    name: "libepicoperator",
++    proprietary: true,
++    srcs: [
++        "EpicConnector.cpp",
++        "EpicBaseOperator.cpp",
++        "EpicCommonOperator.cpp",
++        "EpicCommonMultiOperator.cpp",
++        "EpicVideoDecodingOperator.cpp",
++        "EpicVideoEncodingOperator.cpp",
++        "OperatorFactory.cpp",
++        "EpicExportAPI.cpp",
++    ],
++    shared_libs: [
++        "liblog",
++        "libbase",
++        "libbinder_ndk",
++        "libutils",
++        "libcutils",
++        "vendor.samsung_slsi.hardware.epic-V1-ndk",
++    ],
++    export_include_dirs: ["./"],
++}
+diff --git a/epic/epicoperator/EpicBaseOperator.cpp b/epic/epicoperator/EpicBaseOperator.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..9f7e65350788b31fbafc692346e04ddf2340e871
+--- /dev/null
++++ b/epic/epicoperator/EpicBaseOperator.cpp
+@@ -0,0 +1,41 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include "EpicBaseOperator.h"
++
++namespace epic {
++	EpicBaseOperator::EpicBaseOperator(int scenario_id)
++	{
++		if (!prepareConnector())
++			return;
++
++		mConnector->alloc_request(scenario_id);
++	}
++
++	EpicBaseOperator::EpicBaseOperator(int *scenario_id_list, int len)
++	{
++		if (!prepareConnector())
++			return;
++
++		mConnector->alloc_request(scenario_id_list, len);
++	}
++
++	EpicBaseOperator::~EpicBaseOperator()
++	{
++	}
++
++	bool EpicBaseOperator::doAction(int __unused cmd, void __unused *arg)
++	{
++		return true;
++	}
++
++	bool EpicBaseOperator::prepareConnector()
++	{
++		mConnector = std::make_shared<EpicConnector>();
++
++		return (mConnector != nullptr);
++	}
++}
+diff --git a/epic/epicoperator/EpicBaseOperator.h b/epic/epicoperator/EpicBaseOperator.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..f56b7b0ffdb6202f4d3866150a2db6b435c7f927
+--- /dev/null
++++ b/epic/epicoperator/EpicBaseOperator.h
+@@ -0,0 +1,30 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#pragma once
++
++#include <memory>
++
++#include "IEpicOperator.h"
++#include "EpicConnector.h"
++
++namespace epic {
++	class EpicBaseOperator : public IEpicOperator {
++	public:
++		virtual ~EpicBaseOperator();
++
++		virtual bool doAction(int cmd, void *arg) override;
++
++	protected:
++		EpicBaseOperator(int scenario_id);
++		EpicBaseOperator(int *scenario_id, int len);
++
++		std::shared_ptr<EpicConnector> mConnector;
++
++	private:
++		bool prepareConnector();
++	};
++}
+diff --git a/epic/epicoperator/EpicCommonMultiOperator.cpp b/epic/epicoperator/EpicCommonMultiOperator.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..9c2125cbaf5245fcb48bbb9c83207eebbfa51498
+--- /dev/null
++++ b/epic/epicoperator/EpicCommonMultiOperator.cpp
+@@ -0,0 +1,54 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include "EpicCommonMultiOperator.h"
++
++#include "EpicEnum.h"
++
++namespace epic {
++	EpicCommonMultiOperator::EpicCommonMultiOperator() :
++		EpicBaseOperator(0)
++	{
++	}
++
++	EpicCommonMultiOperator::EpicCommonMultiOperator(int *scenario_id_list, int len) :
++		EpicBaseOperator(scenario_id_list, len)
++	{
++	}
++
++	EpicCommonMultiOperator::~EpicCommonMultiOperator()
++	{
++	}
++
++	bool EpicCommonMultiOperator::doAction(int __unused cmd, void *arg)
++	{
++		switch (cmd) {
++		case eAcquire:
++			return mConnector->acquire();
++		case eRelease:
++			return mConnector->release();
++		case eAcquireOption:
++			return doAcquireOption(arg);
++		default:
++			return false;
++		}
++
++		return false;
++	}
++
++	bool EpicCommonMultiOperator::doAcquireOption(void *arg)
++	{
++		if (arg == nullptr)
++			return false;
++
++		unsigned int *arg_array = reinterpret_cast<unsigned int *>(arg);
++		unsigned int len_array = *arg_array;
++
++		arg_array++;
++
++		return mConnector->acquire(arg_array, arg_array + len_array, len_array);
++	}
++}
+diff --git a/epic/epicoperator/EpicCommonMultiOperator.h b/epic/epicoperator/EpicCommonMultiOperator.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..a5af75e3cf2d87a0d96b785b98410e5280e6f013
+--- /dev/null
++++ b/epic/epicoperator/EpicCommonMultiOperator.h
+@@ -0,0 +1,24 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#pragma once
++
++#include "IEpicOperator.h"
++#include "EpicBaseOperator.h"
++
++namespace epic {
++class EpicCommonMultiOperator : public EpicBaseOperator {
++	public:
++		EpicCommonMultiOperator();
++		EpicCommonMultiOperator(int *scenario_id_list, int len);
++		virtual ~EpicCommonMultiOperator() override;
++
++		virtual bool doAction(int cmd, void *arg) override;
++
++	private:
++		bool doAcquireOption(void *arg);
++	};
++}
+diff --git a/epic/epicoperator/EpicCommonOperator.cpp b/epic/epicoperator/EpicCommonOperator.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..e6b1583982b587d3edb0210fb975c5a3a8e5c69b
+--- /dev/null
++++ b/epic/epicoperator/EpicCommonOperator.cpp
+@@ -0,0 +1,64 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include "EpicCommonOperator.h"
++
++#include "EpicEnum.h"
++
++namespace epic {
++	EpicCommonOperator::EpicCommonOperator() :
++		EpicBaseOperator(0)
++	{
++	}
++
++	EpicCommonOperator::EpicCommonOperator(int scenario_id) :
++		EpicBaseOperator(scenario_id)
++	{
++	}
++
++	EpicCommonOperator::~EpicCommonOperator()
++	{
++	}
++
++	bool EpicCommonOperator::doAction(int __unused cmd, void *arg)
++	{
++		switch (cmd) {
++		case eAcquire:
++			return mConnector->acquire();
++		case eRelease:
++			return mConnector->release();
++		case eAcquireOption:
++			return doAcquireOption(arg);
++		case eAcquireConditional:
++			return doConditional(&EpicConnector::acquire_conditional, arg);
++		case eReleaseConditional:
++			return doConditional(&EpicConnector::release_conditional, arg);
++		default:
++			return false;
++		}
++
++		return false;
++	}
++
++	bool EpicCommonOperator::doAcquireOption(void *arg)
++	{
++		if (arg == nullptr)
++			return false;
++
++		unsigned int *arg_array = reinterpret_cast<unsigned int *>(arg);
++
++		return mConnector->acquire(arg_array[0], arg_array[1]);
++	}
++
++	bool EpicCommonOperator::doConditional(bool (EpicConnector::*func_conditional)(std::string &), void *arg)
++	{
++		if (arg == nullptr)
++			return false;
++
++		std::string arg_string(reinterpret_cast<char *>(arg));
++		return ((*mConnector).*func_conditional)(arg_string);
++	}
++}
+diff --git a/epic/epicoperator/EpicCommonOperator.h b/epic/epicoperator/EpicCommonOperator.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..249705a492d05f2b561cb52c76eb898df1ca3216
+--- /dev/null
++++ b/epic/epicoperator/EpicCommonOperator.h
+@@ -0,0 +1,25 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#pragma once
++
++#include "IEpicOperator.h"
++#include "EpicBaseOperator.h"
++
++namespace epic {
++	class EpicCommonOperator : public EpicBaseOperator {
++	public:
++		EpicCommonOperator();
++		EpicCommonOperator(int scenario_id);
++		virtual ~EpicCommonOperator() override;
++
++		virtual bool doAction(int cmd, void *arg) override;
++
++	private:
++		bool doAcquireOption(void *arg);
++		bool doConditional(bool (EpicConnector::*)(std::string &), void *arg);
++	};
++}
+diff --git a/epic/epicoperator/EpicConnector.cpp b/epic/epicoperator/EpicConnector.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..3a52179ba546669d66120016a525f82f7b27dadc
+--- /dev/null
++++ b/epic/epicoperator/EpicConnector.cpp
+@@ -0,0 +1,120 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include "EpicConnector.h"
++#include <vector>
++#include <android-base/logging.h>
++#include <android/binder_manager.h>
++
++namespace epic {
++
++EpicConnector::EpicConnector()
++{
++}
++
++EpicConnector::~EpicConnector()
++{
++}
++
++void EpicConnector::alloc_request(int scenario_id)
++{
++    getService();
++    if (mRequest == nullptr)
++        return;
++
++    std::shared_ptr<IEpicHandle> handle;
++    auto status = mRequest->init(scenario_id, &handle);
++    if (status.isOk())
++        mHandle = handle;
++}
++
++void EpicConnector::alloc_request(int *scenario_id_list, int len)
++{
++    getService();
++    if (mRequest == nullptr)
++        return;
++
++    std::vector<int32_t> id_vec(scenario_id_list, scenario_id_list + len);
++    std::shared_ptr<IEpicHandle> handle;
++    auto status = mRequest->init_multi(id_vec, &handle);
++    if (status.isOk())
++        mHandle = handle;
++}
++
++bool EpicConnector::acquire()
++{
++    if (mRequest == nullptr || mHandle == nullptr)
++        return false;
++
++    int32_t ret = 0;
++    auto status = mRequest->acquire_lock(mHandle, &ret);
++    return status.isOk() && ret;
++}
++
++bool EpicConnector::acquire(unsigned int value, unsigned int usec)
++{
++    if (mRequest == nullptr || mHandle == nullptr)
++        return false;
++
++    int32_t ret = 0;
++    auto status = mRequest->acquire_lock_option(mHandle, (int32_t)value, (int32_t)usec, &ret);
++    return status.isOk() && ret;
++}
++
++bool EpicConnector::acquire(unsigned int *value, unsigned int *usec, int len)
++{
++    if (mRequest == nullptr || mHandle == nullptr)
++        return false;
++
++    std::vector<int32_t> value_vec(value, value + len);
++    std::vector<int32_t> usec_vec(usec, usec + len);
++    int32_t ret = 0;
++    auto status = mRequest->acquire_lock_multi_option(mHandle, value_vec, usec_vec, &ret);
++    return status.isOk() && ret;
++}
++
++bool EpicConnector::acquire_conditional(std::string &condition_name)
++{
++    if (mRequest == nullptr || mHandle == nullptr)
++        return false;
++
++    int32_t ret = 0;
++    auto status = mRequest->acquire_lock_conditional(mHandle, condition_name, &ret);
++    return status.isOk() && ret;
++}
++
++bool EpicConnector::release()
++{
++    if (mRequest == nullptr || mHandle == nullptr)
++        return false;
++
++    int32_t ret = 0;
++    auto status = mRequest->release_lock(mHandle, &ret);
++    return status.isOk() && ret;
++}
++
++bool EpicConnector::release_conditional(std::string &condition_name)
++{
++    if (mRequest == nullptr || mHandle == nullptr)
++        return false;
++
++    int32_t ret = 0;
++    auto status = mRequest->release_lock_conditional(mHandle, condition_name, &ret);
++    return status.isOk() && ret;
++}
++
++void EpicConnector::getService()
++{
++    if (mRequest != nullptr)
++        return;
++
++    const std::string instance = std::string(IEpicRequest::descriptor) + "/default";
++    mRequest = IEpicRequest::fromBinder(ndk::SpAIBinder(AServiceManager_getService(instance.c_str())));
++    if (mRequest == nullptr)
++        LOG(ERROR) << "Couldn't get service EPIC AIDL!";
++}
++
++}  // namespace epic
+diff --git a/epic/epicoperator/EpicConnector.h b/epic/epicoperator/EpicConnector.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..8dcca4b04d67ebb23b134d7737654a6ec5c26086
+--- /dev/null
++++ b/epic/epicoperator/EpicConnector.h
+@@ -0,0 +1,40 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#pragma once
++
++#include <aidl/vendor/samsung_slsi/hardware/epic/IEpicRequest.h>
++#include <aidl/vendor/samsung_slsi/hardware/epic/IEpicHandle.h>
++
++#include <string>
++
++using ::aidl::vendor::samsung_slsi::hardware::epic::IEpicRequest;
++using ::aidl::vendor::samsung_slsi::hardware::epic::IEpicHandle;
++
++namespace epic {
++
++class EpicConnector {
++public:
++    EpicConnector();
++    ~EpicConnector();
++
++    void alloc_request(int scenario_id);
++    void alloc_request(int *scenario_id_list, int len);
++    void free_request();
++    bool acquire();
++    bool acquire(unsigned int value, unsigned int usec);
++    bool acquire(unsigned int *value, unsigned int *usec, int len);
++    bool acquire_conditional(std::string &condition_name);
++    bool release();
++    bool release_conditional(std::string &condition_name);
++
++private:
++    void getService();
++    std::shared_ptr<IEpicRequest> mRequest;
++    std::shared_ptr<IEpicHandle> mHandle;
++};
++
++}  // namespace epic
+diff --git a/epic/epicoperator/EpicEnum.h b/epic/epicoperator/EpicEnum.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..9a93ccf27ba66e60dfffea7cc4e137cb8de4a419
+--- /dev/null
++++ b/epic/epicoperator/EpicEnum.h
+@@ -0,0 +1,22 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#pragma once
++
++enum eOperator {
++	eCommon,
++        eVideoEncoding,
++        eVideoDecoding,
++};
++
++enum eCommand {
++	eNone,
++	eAcquire,
++	eRelease,
++	eAcquireOption,
++	eAcquireConditional,
++	eReleaseConditional,
++};
+diff --git a/epic/epicoperator/EpicExportAPI.cpp b/epic/epicoperator/EpicExportAPI.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..651c56db480151dc07bdee416617c1012dd737b8
+--- /dev/null
++++ b/epic/epicoperator/EpicExportAPI.cpp
+@@ -0,0 +1,85 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include <memory>
++#include <cstring>
++
++#include <unistd.h>
++
++#include <OperatorFactory.h>
++
++using namespace epic;
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++long epic_alloc_request_internal(int id)
++{
++	return reinterpret_cast<long>(createScenarioOperator(eCommon, id));
++}
++
++void epic_free_request_internal(long handle)
++{
++	IEpicOperator *handle_operator = reinterpret_cast<IEpicOperator *>(handle);
++
++	if (handle_operator == nullptr)
++		return;
++
++	delete handle_operator;
++}
++
++bool epic_acquire_internal(long handle)
++{
++	IEpicOperator *handle_operator = reinterpret_cast<IEpicOperator *>(handle);
++
++	if (handle_operator == nullptr)
++		return false;
++
++	return handle_operator->doAction(eAcquire, nullptr);
++}
++
++bool epic_acquire_option_internal(long handle, unsigned int value, unsigned int usec)
++{
++	IEpicOperator *handle_operator = reinterpret_cast<IEpicOperator *>(handle);
++
++	if (handle_operator == nullptr)
++		return false;
++
++	int32_t arg_array[2] = { static_cast<int32_t>(value), static_cast<int32_t>(usec) };
++	return handle_operator->doAction(eAcquireOption, arg_array);
++}
++
++bool epic_acquire_option_multi_internal(long handle, unsigned int *value, unsigned int *usec, int len)
++{
++	IEpicOperator *handle_operator = reinterpret_cast<IEpicOperator *>(handle);
++
++	if (handle_operator == nullptr ||
++		len == 0)
++		return false;
++
++	std::unique_ptr<int32_t[]> arg_ptr = std::make_unique<int32_t[]>(2 * len + 1);
++
++	arg_ptr[0] = len;
++	memcpy(arg_ptr.get() + 1, value, len * sizeof(int32_t));
++	memcpy(arg_ptr.get() + len + 1, usec, len * sizeof(int32_t));
++
++	return handle_operator->doAction(eAcquireOption, arg_ptr.get());
++}
++
++bool epic_release_internal(long handle)
++{
++	IEpicOperator *handle_operator = reinterpret_cast<IEpicOperator *>(handle);
++
++	if (handle_operator == nullptr)
++		return false;
++
++	return handle_operator->doAction(eRelease, nullptr);
++}
++
++#ifdef __cplusplus
++}
++#endif
+diff --git a/epic/epicoperator/EpicVideoDecodingOperator.cpp b/epic/epicoperator/EpicVideoDecodingOperator.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..95d0da30c9c8cb91c14027e5202aeee2d7b09174
+--- /dev/null
++++ b/epic/epicoperator/EpicVideoDecodingOperator.cpp
+@@ -0,0 +1,35 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include "EpicVideoDecodingOperator.h"
++
++#include "EpicEnum.h"
++
++namespace epic {
++	EpicVideoDecodingOperator::EpicVideoDecodingOperator() :
++		EpicBaseOperator(30000),
++		mConditionName("video_decoder")
++	{
++	}
++
++	EpicVideoDecodingOperator::~EpicVideoDecodingOperator()
++	{
++	}
++
++	bool EpicVideoDecodingOperator::doAction(int __unused cmd, void __unused *arg)
++	{
++		switch (cmd) {
++		case eAcquire:
++			return mConnector->acquire_conditional(mConditionName);
++		case eRelease:
++			return mConnector->release_conditional(mConditionName);
++		default:
++			return false;
++		}
++
++		return false;
++	}
++}
+diff --git a/epic/epicoperator/EpicVideoDecodingOperator.h b/epic/epicoperator/EpicVideoDecodingOperator.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..679bf9f190179a7909e144e43b5c5b6ca23d0019
+--- /dev/null
++++ b/epic/epicoperator/EpicVideoDecodingOperator.h
+@@ -0,0 +1,23 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#pragma once
++
++#include "IEpicOperator.h"
++#include "EpicBaseOperator.h"
++
++namespace epic {
++	class EpicVideoDecodingOperator : public EpicBaseOperator {
++	public:
++		EpicVideoDecodingOperator();
++		virtual ~EpicVideoDecodingOperator() override;
++
++		virtual bool doAction(int cmd, void *arg) override;
++
++	private:
++		std::string mConditionName;
++	};
++}
+diff --git a/epic/epicoperator/EpicVideoEncodingOperator.cpp b/epic/epicoperator/EpicVideoEncodingOperator.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..20c47478e6c746ae02d35f92435fa0342cd27655
+--- /dev/null
++++ b/epic/epicoperator/EpicVideoEncodingOperator.cpp
+@@ -0,0 +1,29 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include "EpicVideoEncodingOperator.h"
++
++#include "EpicEnum.h"
++
++namespace epic {
++	EpicVideoEncodingOperator::EpicVideoEncodingOperator() :
++		EpicBaseOperator(3),
++		mConditionName("video_encoder")
++	{
++	}
++
++	EpicVideoEncodingOperator::~EpicVideoEncodingOperator()
++	{
++	}
++
++	bool EpicVideoEncodingOperator::doAction(int __unused cmd, void __unused *arg)
++	{
++		if (cmd == eAcquire)
++			return mConnector->acquire_conditional(mConditionName);
++
++		return false;
++	}
++}
+diff --git a/epic/epicoperator/EpicVideoEncodingOperator.h b/epic/epicoperator/EpicVideoEncodingOperator.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..cf08fcec2a61b1b3860db03eeb8d0dbb82b38336
+--- /dev/null
++++ b/epic/epicoperator/EpicVideoEncodingOperator.h
+@@ -0,0 +1,23 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#pragma once
++
++#include "IEpicOperator.h"
++#include "EpicBaseOperator.h"
++
++namespace epic {
++	class EpicVideoEncodingOperator : public EpicBaseOperator {
++	public:
++		EpicVideoEncodingOperator();
++		virtual ~EpicVideoEncodingOperator() override;
++
++		virtual bool doAction(int cmd, void *arg) override;
++
++	private:
++		std::string mConditionName;
++	};
++}
+diff --git a/epic/epicoperator/IEpicOperator.h b/epic/epicoperator/IEpicOperator.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..d6f2de171ddd8afbf1084a6aac0aa5a59c04d28c
+--- /dev/null
++++ b/epic/epicoperator/IEpicOperator.h
+@@ -0,0 +1,17 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#pragma once
++
++namespace epic {
++	class IEpicOperator {
++	public:
++		IEpicOperator() = default;
++		virtual ~IEpicOperator() {};
++
++		virtual bool doAction(int cmd, void *arg) = 0;
++	};
++}
+diff --git a/epic/epicoperator/OperatorFactory.cpp b/epic/epicoperator/OperatorFactory.cpp
+new file mode 100644
+index 0000000000000000000000000000000000000000..a196defefdb587dca7a005e53d0322dc9cc39c6a
+--- /dev/null
++++ b/epic/epicoperator/OperatorFactory.cpp
+@@ -0,0 +1,62 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#include "IEpicOperator.h"
++
++#include "EpicEnum.h"
++#include "EpicCommonOperator.h"
++#include "EpicCommonMultiOperator.h"
++#include "EpicVideoEncodingOperator.h"
++#include "EpicVideoDecodingOperator.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++void * createOperator(int operator_id)
++{
++	switch (operator_id) {
++	case eVideoEncoding:
++		return new epic::EpicVideoEncodingOperator();
++	case eVideoDecoding:
++		return new epic::EpicVideoDecodingOperator();
++	default:
++		return nullptr;
++	}
++
++	return nullptr;
++}
++
++void * createScenarioOperator(int operator_id, int scenario_id)
++{
++	switch (operator_id) {
++	case eCommon:
++		return new epic::EpicCommonOperator(scenario_id);
++	default:
++		return nullptr;
++	}
++
++	return nullptr;
++}
++
++void * createScenarioMultiOperator(int operator_id, int *scenario_id_list, int len)
++{
++	if (len == 1)
++		return createScenarioOperator(operator_id, *scenario_id_list);
++
++	switch (operator_id) {
++	case eCommon:
++		return new epic::EpicCommonMultiOperator(scenario_id_list, len);
++	default:
++		return nullptr;
++	}
++
++	return nullptr;
++}
++
++#ifdef __cplusplus
++}
++#endif
+diff --git a/epic/epicoperator/OperatorFactory.h b/epic/epicoperator/OperatorFactory.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..6e249804051323751a2277e9e4f65ddc70f0cd50
+--- /dev/null
++++ b/epic/epicoperator/OperatorFactory.h
+@@ -0,0 +1,22 @@
++/*
++ * Copyright (C) 2026 The LineageOS Project
++ *
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++#pragma once
++
++#include "EpicEnum.h"
++#include "IEpicOperator.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++void * createOperator(int operator_id);
++void * createScenarioOperator(int operator_id, int scenario_id);
++void * createScenarioMultiOperator(int operator_id, int scenario_id_list[], int len);
++
++#ifdef __cplusplus
++}
++#endif

@@ -1,0 +1,89 @@
+From a7889f4e8eebedd79e68a2443a65334ef789ac19 Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Fri, 20 Nov 2026 21:04:37 +0100
+Subject: [PATCH] ThemePicker: Name the slanted clock preset groups
+
+The default clock now has four preset groups: round, sharp, round
+slanted and sharp slanted. The clock face content description and the
+"Style changed to ..." snackbar only knew group 0 (round) and treated
+every other group as sharp. Add labels for groups 2 and 3.
+
+Change-Id: I3f7a9c1e5b2d8f4a6c0e9b7d1f3a5c8e2b4d6f07
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ res/values/strings.xml                        | 12 ++++++++++
+ .../ThemePickerCustomizationOptionBinder.kt   | 23 +++++++++++++------
+ 2 files changed, 28 insertions(+), 7 deletions(-)
+
+diff --git a/res/values/strings.xml b/res/values/strings.xml
+index 2c6a53f39cace7cac5f20408d78a7314146e88f4..2ecc55ccce54df8be716cdd5e8ee6629b0e115a4 100755
+--- a/res/values/strings.xml
++++ b/res/values/strings.xml
+@@ -117,6 +117,12 @@
+     <!-- Description for a clock style setting for a clock font with sharp corners. [CHAR LIMIT=NONE] -->
+     <string name="clock_style_sharp_clock">Sharp clock</string>
+ 
++    <!-- Description for a round clock style with slanted (oblique) digits. [CHAR LIMIT=NONE] -->
++    <string name="clock_style_round_slanted_clock">Round slanted clock</string>
++
++    <!-- Description for a clock style with sharp corners and slanted (oblique) digits. [CHAR LIMIT=NONE] -->
++    <string name="clock_style_sharp_slanted_clock">Sharp slanted clock</string>
++
+     <!-- Content description for the clock face to announce the current style and the action to change it. [CHAR LIMIT=NONE] -->
+     <string name="change_clock_style_content_description"><xliff:g name="clock_style" example="Round clock">%1$s</xliff:g>. Tap to change clock style.</string>
+ 
+@@ -129,6 +135,12 @@
+     <!-- Clock font style of sharp. It is used in the style update toast message. [CHAR LIMIT=NONE] -->
+     <string name="clock_style_sharp">sharp</string>
+ 
++    <!-- Clock font style of round with slanted digits. It is used in the style update toast message. [CHAR LIMIT=NONE] -->
++    <string name="clock_style_round_slanted">round slanted</string>
++
++    <!-- Clock font style of sharp with slanted digits. It is used in the style update toast message. [CHAR LIMIT=NONE] -->
++    <string name="clock_style_sharp_slanted">sharp slanted</string>
++
+     <!-- Title of a section of the customization picker where the user can select a Grid size for
+         the home screen. [CHAR LIMIT=15] -->
+     <string name="grid_title">App grid</string>
+diff --git a/src/com/android/wallpaper/customization/ui/binder/ThemePickerCustomizationOptionBinder.kt b/src/com/android/wallpaper/customization/ui/binder/ThemePickerCustomizationOptionBinder.kt
+index b6e8fc10dd421b549e32288f14eca10a117eb512..ee2febf3b329606c0f6301fc5c8a95dcbb392112 100644
+--- a/src/com/android/wallpaper/customization/ui/binder/ThemePickerCustomizationOptionBinder.kt
++++ b/src/com/android/wallpaper/customization/ui/binder/ThemePickerCustomizationOptionBinder.kt
+@@ -864,12 +864,17 @@ constructor(private val defaultCustomizationOptionsBinder: DefaultCustomizationO
+                                 clockFaceClickDelegateView.isVisible = false
+                                 clockFaceClickDelegateView.setOnClickListener(null)
+                             }
++                            // Group order comes from DefaultClockProvider: round, sharp,
++                            // round slanted, sharp slanted.
+                             val clockStyle =
+-                                if (clockPresetIndexedStyle?.groupIndex == 0) {
+-                                    context.getString(R.string.clock_style_round_clock)
+-                                } else {
+-                                    context.getString(R.string.clock_style_sharp_clock)
+-                                }
++                                context.getString(
++                                    when (clockPresetIndexedStyle?.groupIndex) {
++                                        0 -> R.string.clock_style_round_clock
++                                        2 -> R.string.clock_style_round_slanted_clock
++                                        3 -> R.string.clock_style_sharp_slanted_clock
++                                        else -> R.string.clock_style_sharp_clock
++                                    }
++                                )
+                             clockFaceClickDelegateView.contentDescription =
+                                 context.getString(
+                                     R.string.change_clock_style_content_description,
+@@ -883,8 +888,12 @@ constructor(private val defaultCustomizationOptionsBinder: DefaultCustomizationO
+                         presetGroupIndex ->
+                         val clockStyle: String =
+                             rootView.resources.getString(
+-                                if (presetGroupIndex == 0) R.string.clock_style_round
+-                                else R.string.clock_style_sharp
++                                when (presetGroupIndex) {
++                                    0 -> R.string.clock_style_round
++                                    2 -> R.string.clock_style_round_slanted
++                                    3 -> R.string.clock_style_sharp_slanted
++                                    else -> R.string.clock_style_sharp
++                                }
+                             )
+                         val toastMessage: String =
+                             rootView.resources.getString(

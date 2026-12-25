@@ -1,0 +1,213 @@
+From 5ea0b68c8072fd060a6e06057dec4292e383fb6e Mon Sep 17 00:00:00 2001
+From: Macktherealonereally <macdev@mackthessd.org>
+Date: Fri, 6 Nov 2026 19:50:56 +0100
+Subject: [PATCH] fonts: Add Inter and Manrope families (o1s optional fonts)
+
+Local change for the o1s build: vendor/o1s-fonts ships the font files and
+overlays; the families have to live in the single product
+fonts_customization.xml.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Change-Id: I3a74cd8873342e389fd0f92fb1494bf527d659ff
+
+Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>
+---
+ fonts/etc/fonts_customization.xml | 187 ++++++++++++++++++++++++++++++
+ 1 file changed, 187 insertions(+)
+
+diff --git a/fonts/etc/fonts_customization.xml b/fonts/etc/fonts_customization.xml
+index 90d6444c35591ee40eebde51862935f922e2ace2..588b7c7d38712701c3adc7659c91e86bbd9f8364 100644
+--- a/fonts/etc/fonts_customization.xml
++++ b/fonts/etc/fonts_customization.xml
+@@ -486,4 +486,191 @@
+             <axis tag="wght" stylevalue="700"/>
+         </font>
+     </family>
++<!--
++     SPDX-FileCopyrightText: 2026 Macktherealonereally
++     SPDX-License-Identifier: Apache-2.0
++
++     Appended to LineageOS' /product/etc/fonts_customization.xml at build time
++     (see Android.bp). Only defines new named families; nothing uses them until
++     the user enables FontInterOverlay or FontManropeOverlay.
++-->
++    <!-- Inter 4.1 (OFL-1.1): text optical size for body text -->
++    <family customizationType="new-named-family" name="inter">
++        <font weight="100" style="normal">InterVariable.ttf
++            <axis tag="opsz" stylevalue="14"/>
++            <axis tag="wght" stylevalue="100"/>
++        </font>
++        <font weight="200" style="normal">InterVariable.ttf
++            <axis tag="opsz" stylevalue="14"/>
++            <axis tag="wght" stylevalue="200"/>
++        </font>
++        <font weight="300" style="normal">InterVariable.ttf
++            <axis tag="opsz" stylevalue="14"/>
++            <axis tag="wght" stylevalue="300"/>
++        </font>
++        <font weight="400" style="normal">InterVariable.ttf
++            <axis tag="opsz" stylevalue="14"/>
++            <axis tag="wght" stylevalue="400"/>
++        </font>
++        <font weight="500" style="normal">InterVariable.ttf
++            <axis tag="opsz" stylevalue="14"/>
++            <axis tag="wght" stylevalue="500"/>
++        </font>
++        <font weight="600" style="normal">InterVariable.ttf
++            <axis tag="opsz" stylevalue="14"/>
++            <axis tag="wght" stylevalue="600"/>
++        </font>
++        <font weight="700" style="normal">InterVariable.ttf
++            <axis tag="opsz" stylevalue="14"/>
++            <axis tag="wght" stylevalue="700"/>
++        </font>
++        <font weight="800" style="normal">InterVariable.ttf
++            <axis tag="opsz" stylevalue="14"/>
++            <axis tag="wght" stylevalue="800"/>
++        </font>
++        <font weight="900" style="normal">InterVariable.ttf
++            <axis tag="opsz" stylevalue="14"/>
++            <axis tag="wght" stylevalue="900"/>
++        </font>
++        <font weight="100" style="italic">InterVariable-Italic.ttf
++            <axis tag="opsz" stylevalue="14"/>
++            <axis tag="wght" stylevalue="100"/>
++        </font>
++        <font weight="200" style="italic">InterVariable-Italic.ttf
++            <axis tag="opsz" stylevalue="14"/>
++            <axis tag="wght" stylevalue="200"/>
++        </font>
++        <font weight="300" style="italic">InterVariable-Italic.ttf
++            <axis tag="opsz" stylevalue="14"/>
++            <axis tag="wght" stylevalue="300"/>
++        </font>
++        <font weight="400" style="italic">InterVariable-Italic.ttf
++            <axis tag="opsz" stylevalue="14"/>
++            <axis tag="wght" stylevalue="400"/>
++        </font>
++        <font weight="500" style="italic">InterVariable-Italic.ttf
++            <axis tag="opsz" stylevalue="14"/>
++            <axis tag="wght" stylevalue="500"/>
++        </font>
++        <font weight="600" style="italic">InterVariable-Italic.ttf
++            <axis tag="opsz" stylevalue="14"/>
++            <axis tag="wght" stylevalue="600"/>
++        </font>
++        <font weight="700" style="italic">InterVariable-Italic.ttf
++            <axis tag="opsz" stylevalue="14"/>
++            <axis tag="wght" stylevalue="700"/>
++        </font>
++        <font weight="800" style="italic">InterVariable-Italic.ttf
++            <axis tag="opsz" stylevalue="14"/>
++            <axis tag="wght" stylevalue="800"/>
++        </font>
++        <font weight="900" style="italic">InterVariable-Italic.ttf
++            <axis tag="opsz" stylevalue="14"/>
++            <axis tag="wght" stylevalue="900"/>
++        </font>
++    </family>
++    <alias name="inter-medium" to="inter" weight="500"/>
++    <alias name="inter-bold" to="inter" weight="700"/>
++    <!-- Inter 4.1: display optical size for headlines / titles -->
++    <family customizationType="new-named-family" name="inter-display">
++        <font weight="100" style="normal">InterVariable.ttf
++            <axis tag="opsz" stylevalue="28"/>
++            <axis tag="wght" stylevalue="100"/>
++        </font>
++        <font weight="200" style="normal">InterVariable.ttf
++            <axis tag="opsz" stylevalue="28"/>
++            <axis tag="wght" stylevalue="200"/>
++        </font>
++        <font weight="300" style="normal">InterVariable.ttf
++            <axis tag="opsz" stylevalue="28"/>
++            <axis tag="wght" stylevalue="300"/>
++        </font>
++        <font weight="400" style="normal">InterVariable.ttf
++            <axis tag="opsz" stylevalue="28"/>
++            <axis tag="wght" stylevalue="400"/>
++        </font>
++        <font weight="500" style="normal">InterVariable.ttf
++            <axis tag="opsz" stylevalue="28"/>
++            <axis tag="wght" stylevalue="500"/>
++        </font>
++        <font weight="600" style="normal">InterVariable.ttf
++            <axis tag="opsz" stylevalue="28"/>
++            <axis tag="wght" stylevalue="600"/>
++        </font>
++        <font weight="700" style="normal">InterVariable.ttf
++            <axis tag="opsz" stylevalue="28"/>
++            <axis tag="wght" stylevalue="700"/>
++        </font>
++        <font weight="800" style="normal">InterVariable.ttf
++            <axis tag="opsz" stylevalue="28"/>
++            <axis tag="wght" stylevalue="800"/>
++        </font>
++        <font weight="900" style="normal">InterVariable.ttf
++            <axis tag="opsz" stylevalue="28"/>
++            <axis tag="wght" stylevalue="900"/>
++        </font>
++        <font weight="100" style="italic">InterVariable-Italic.ttf
++            <axis tag="opsz" stylevalue="28"/>
++            <axis tag="wght" stylevalue="100"/>
++        </font>
++        <font weight="200" style="italic">InterVariable-Italic.ttf
++            <axis tag="opsz" stylevalue="28"/>
++            <axis tag="wght" stylevalue="200"/>
++        </font>
++        <font weight="300" style="italic">InterVariable-Italic.ttf
++            <axis tag="opsz" stylevalue="28"/>
++            <axis tag="wght" stylevalue="300"/>
++        </font>
++        <font weight="400" style="italic">InterVariable-Italic.ttf
++            <axis tag="opsz" stylevalue="28"/>
++            <axis tag="wght" stylevalue="400"/>
++        </font>
++        <font weight="500" style="italic">InterVariable-Italic.ttf
++            <axis tag="opsz" stylevalue="28"/>
++            <axis tag="wght" stylevalue="500"/>
++        </font>
++        <font weight="600" style="italic">InterVariable-Italic.ttf
++            <axis tag="opsz" stylevalue="28"/>
++            <axis tag="wght" stylevalue="600"/>
++        </font>
++        <font weight="700" style="italic">InterVariable-Italic.ttf
++            <axis tag="opsz" stylevalue="28"/>
++            <axis tag="wght" stylevalue="700"/>
++        </font>
++        <font weight="800" style="italic">InterVariable-Italic.ttf
++            <axis tag="opsz" stylevalue="28"/>
++            <axis tag="wght" stylevalue="800"/>
++        </font>
++        <font weight="900" style="italic">InterVariable-Italic.ttf
++            <axis tag="opsz" stylevalue="28"/>
++            <axis tag="wght" stylevalue="900"/>
++        </font>
++    </family>
++    <alias name="inter-display-medium" to="inter-display" weight="500"/>
++    <!-- Manrope 4.505 (OFL-1.1): wght 200..800, no italic (synthesized) -->
++    <family customizationType="new-named-family" name="manrope">
++        <font weight="200" style="normal">Manrope-Variable.ttf
++            <axis tag="wght" stylevalue="200"/>
++        </font>
++        <font weight="300" style="normal">Manrope-Variable.ttf
++            <axis tag="wght" stylevalue="300"/>
++        </font>
++        <font weight="400" style="normal">Manrope-Variable.ttf
++            <axis tag="wght" stylevalue="400"/>
++        </font>
++        <font weight="500" style="normal">Manrope-Variable.ttf
++            <axis tag="wght" stylevalue="500"/>
++        </font>
++        <font weight="600" style="normal">Manrope-Variable.ttf
++            <axis tag="wght" stylevalue="600"/>
++        </font>
++        <font weight="700" style="normal">Manrope-Variable.ttf
++            <axis tag="wght" stylevalue="700"/>
++        </font>
++        <font weight="800" style="normal">Manrope-Variable.ttf
++            <axis tag="wght" stylevalue="800"/>
++        </font>
++    </family>
++    <alias name="manrope-medium" to="manrope" weight="500"/>
++    <alias name="manrope-bold" to="manrope" weight="700"/>
+ </fonts-modification>

@@ -1,0 +1,20 @@
+From 80221c69a73d17b8dbd0354998968cca374b49c2 Mon Sep 17 00:00:00 2001
+From: Atakan <ata.kaner03@gmail.com>
+Date: Mon, 8 Jun 2026 10:27:13 +0300
+Subject: [PATCH 2/5] common: Allow system_app to read sysfs_fingerprint
+
+Change-Id: Id5f6af13893823fe0daa51cd141494259f3c6f2b
+---
+ common/vendor/system_app.te | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/common/vendor/system_app.te b/common/vendor/system_app.te
+index a2ec7b6561baaa5d03621d418cf1f7a4ddfa834f..8dee7915b0187b908df6aa91f3ff1ec937d9e9b7 100644
+--- a/common/vendor/system_app.te
++++ b/common/vendor/system_app.te
+@@ -1,2 +1,5 @@
+ # Allow S Pen HAL service to be found
+ hal_client_domain(system_app, hal_samsung_spen)
++
++allow system_app sysfs_fingerprint:dir r_dir_perms;
++allow system_app sysfs_fingerprint:file r_file_perms;

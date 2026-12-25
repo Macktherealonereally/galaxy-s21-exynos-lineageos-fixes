@@ -1,0 +1,23 @@
+From e9f0ccb24ddf8b9189919dd05d18c7c169f8e117 Mon Sep 17 00:00:00 2001
+From: Atakan <ata.kaner03@gmail.com>
+Date: Wed, 17 Jun 2026 01:16:32 +0300
+Subject: [PATCH] common: Label
+ vendor.lineage.health.IWirelessFastCharge/default
+
+Change-Id: Ib57b3b308db3ce87df7403b1cbd8e9994b65836c
+---
+ common/dynamic/service_contexts | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/common/dynamic/service_contexts b/common/dynamic/service_contexts
+index 2b6630132ab3dc18ab730f08be8057f1f695a6ba..7ceff0198cd6364e71d223ec1e9c1a2a57e3e2dc 100644
+--- a/common/dynamic/service_contexts
++++ b/common/dynamic/service_contexts
+@@ -1,6 +1,7 @@
+ vendor.lineage.accessories.IAccessories/default                u:object_r:hal_lineage_accessories_service:s0
+ vendor.lineage.health.IChargingControl/default                 u:object_r:hal_lineage_health_service:s0
+ vendor.lineage.health.IFastCharge/default                      u:object_r:hal_lineage_health_service:s0
++vendor.lineage.health.IWirelessFastCharge/default              u:object_r:hal_lineage_health_service:s0
+ vendor.lineage.livedisplay.IAdaptiveBacklight/default          u:object_r:hal_lineage_livedisplay_service:s0
+ vendor.lineage.livedisplay.IAntiFlicker/default                u:object_r:hal_lineage_livedisplay_service:s0
+ vendor.lineage.livedisplay.IAutoContrast/default               u:object_r:hal_lineage_livedisplay_service:s0

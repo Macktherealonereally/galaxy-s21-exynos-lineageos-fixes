@@ -1,0 +1,22 @@
+From 00e015bcc28192eaa62e637255a1c0d6216cda04 Mon Sep 17 00:00:00 2001
+From: Atakan <ata.kaner03@gmail.com>
+Date: Sun, 7 Jun 2026 19:20:26 +0300
+Subject: [PATCH 1/5] common: Label pd_disable
+
+Change-Id: I91c5fc48996d2f4fddc22151c82fdf2a7ab81145
+---
+ common/vendor/genfs_contexts | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/common/vendor/genfs_contexts b/common/vendor/genfs_contexts
+index 2f834a310b86523307cc5f16840be532bfcb5956..3a7c786a086a3c503dd1221463880c19400ab541 100644
+--- a/common/vendor/genfs_contexts
++++ b/common/vendor/genfs_contexts
+@@ -38,6 +38,7 @@ genfscon sysfs /devices/platform/panel_drv_0/lcd/panel                    u:obje
+ genfscon sysfs /devices/platform/samsung_mobile_device/samsung_mobile_device:battery/power_supply u:object_r:sysfs_battery:s0
+ genfscon sysfs /devices/platform/samsung_mobile_device/samsung_mobile_device:battery/power_supply/battery/charging_enabled u:object_r:sysfs_battery_writable:s0
+ genfscon sysfs /devices/platform/samsung_mobile_device/samsung_mobile_device:battery/power_supply/battery/lcd u:object_r:sysfs_battery_writable:s0
++genfscon sysfs /devices/platform/samsung_mobile_device/samsung_mobile_device:battery/power_supply/battery/pd_disable u:object_r:sysfs_battery_writable:s0
+ 
+ genfscon sysfs /devices/virtual/fingerprint/fingerprint                   u:object_r:sysfs_fingerprint:s0
+ genfscon sysfs /devices/virtual/input                                     u:object_r:sysfs_input:s0
