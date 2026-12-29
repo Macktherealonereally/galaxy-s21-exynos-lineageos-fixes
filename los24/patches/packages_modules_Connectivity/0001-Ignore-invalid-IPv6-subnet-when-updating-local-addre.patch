@@ -1,0 +1,78 @@
+From c24d2fd89e07932ac247ddc25833ec92e225c397 Mon Sep 17 00:00:00 2001
+From: Abbie Farr <afarr@google.com>
+Date: Mon, 1 Jun 2026 18:39:34 +0000
+Subject: [PATCH] Ignore invalid IPv6 subnet when updating local addresses
+
+Bug: 518841405
+Test: CSLocalNetworkProtectionTest
+Flag: EXEMPT BUGFIX
+Change-Id: I2c875a351ee97de1a0d7542e9ee61145676d11f2
+---
+ .../com/android/server/ConnectivityService.java   | 12 ++++++++++++
+ .../CSLocalNetworkProtectionTest.kt               | 15 +++++++++++++++
+ 2 files changed, 27 insertions(+)
+
+diff --git a/service/src/com/android/server/ConnectivityService.java b/service/src/com/android/server/ConnectivityService.java
+index 7682d5082635aeaa6f36c555c51f0ab2c17932c6..6d812a7bcb4b0477df59b12f7913bc5b87a1651f 100644
+--- a/service/src/com/android/server/ConnectivityService.java
++++ b/service/src/com/android/server/ConnectivityService.java
+@@ -11676,6 +11676,12 @@ public class ConnectivityService extends IConnectivityManager.Stub
+         return false;
+     }
+ 
++    private static boolean isInvalidIpv6UnspecifiedSubnet(final IpPrefix prefix) {
++        return prefix.getAddress() instanceof Inet6Address
++                && prefix.getAddress().isAnyLocalAddress()
++                && prefix.getPrefixLength() == 64;
++    }
++
+     /**
+      * Adds list of prefixes(addresses) to local network access map.
+      * @param iface interface name
+@@ -11687,6 +11693,9 @@ public class ConnectivityService extends IConnectivityManager.Stub
+         if (!mDeps.isAtLeastB()) return;
+ 
+         for (IpPrefix prefix : prefixes) {
++            if (isInvalidIpv6UnspecifiedSubnet(prefix)) {
++                continue;
++            }
+             // Add local dnses allow rule To BpfMap before adding the block rule for prefix
+             addLocalDnsesToBpfMap(iface, prefix, lp);
+             /*
+@@ -11717,6 +11726,9 @@ public class ConnectivityService extends IConnectivityManager.Stub
+         if (!mDeps.isAtLeastB()) return;
+ 
+         for (IpPrefix prefix : prefixes) {
++            if (isInvalidIpv6UnspecifiedSubnet(prefix)) {
++                continue;
++            }
+             // The reasoning for prefix length is explained in addLocalAddressesToBpfMap()
+             final int prefixLengthConstant = (prefix.isIPv4() ? (32 + 96) : 32);
+             mBpfNetMaps.removeLocalNetAccess(prefixLengthConstant
+diff --git a/tests/unit/java/com/android/server/connectivityservice/CSLocalNetworkProtectionTest.kt b/tests/unit/java/com/android/server/connectivityservice/CSLocalNetworkProtectionTest.kt
+index cbf7431bf000b30d7417131d677d65cff0db11d7..409909306a17da1f5cccf792644c97f47ea637e4 100644
+--- a/tests/unit/java/com/android/server/connectivityservice/CSLocalNetworkProtectionTest.kt
++++ b/tests/unit/java/com/android/server/connectivityservice/CSLocalNetworkProtectionTest.kt
+@@ -1103,4 +1103,19 @@ class CSLocalNetworkProtectionTest : CSTest() {
+         verifyAddedToLocal(IpPrefix("10.1.2.0/24"), VPN_IFNAME)
+         verifyNeverAddedToLocal(IpPrefix("10.0.0.0/8"), VPN_IFNAME)
+     }
++
++    @Test
++    fun testInvalidUnspecifiedIpv6Subnet_ignored() {
++        val lp = lpWithRoutes(
++            WIFI_IFNAME,
++            listOf(
++                RouteInfo(LINK_LOCAL_PREFIX, null, WIFI_IFNAME),
++                RouteInfo(IpPrefix("::/64"), null, WIFI_IFNAME)
++            ),
++            LINK_LOCAL_ADDRESS, LinkAddress("::/64")
++        )
++        doTestExpectedLocalPrefixes(lp, LINK_LOCAL_PREFIX)
++        verifyNeverAddedToLocal(IpPrefix("::/64"))
++        verifyNeverRemovedFromLocal(IpPrefix("::/64"))
++    }
+ }
+-- 
+2.98.0
+

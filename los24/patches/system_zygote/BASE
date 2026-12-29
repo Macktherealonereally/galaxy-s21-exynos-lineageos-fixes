@@ -1,0 +1,4 @@
+repo: https://github.com/LineageOS/android_system_zygote
+path: system/zygote
+base commit: 592d0d0fc66bf90d18dbb9dbcaedfc49c358b932
+result tree: 0b76bac82842acf3b610ea9436eb4dd6d8d2ef31

@@ -1,0 +1,4 @@
+repo: https://github.com/LineageOS/android_packages_modules_Connectivity
+path: packages/modules/Connectivity
+base commit: 7c04d866538e6f689823b769fb5c1e614ca0e295
+result tree: 5b36a0c0ddada569df49288c66879e483b071aa7

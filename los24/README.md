@@ -1,15 +1,16 @@
-# LineageOS 24 for the Galaxy S21 Exynos (o1s): source of build 20261222
+# LineageOS 24 for the Galaxy S21 Exynos (o1s): source of build 20261229
 
-Everything needed to rebuild `lineage-24.0-20261222` (NG, MTG and AMTG) for the SM-G991B.
+Everything needed to rebuild `lineage-24.0-20261229` (NG, MTG and AMTG) for the SM-G991B. The NG file is dated 20261227; it
+was built from the same source (only `vendor/amtg` changed after it, which NG does not use).
 
 | | |
 |---|---|
-| `lineage-24.0-20261222.xml` | The full manifest: all 1261 projects, pinned to what the release was built from |
+| `lineage-24.0-20261229.xml` | The full manifest: all 1261 projects, pinned to what the release was built from |
 | `patches/` | Our changes to projects we have no fork of. Each folder has a `BASE` file: project, start commit, resulting git tree |
 | `apply-patches.sh` | Applies the patches and checks every result against that git tree |
 | `vendor_o1s-fonts/` | Optional fonts (Inter and Manrope, OFL-1.1), copied to `vendor/o1s-fonts` by the script |
 
-Projects we do have a fork of carry the tag `lineage-24.0-20261222`: device, common, kernel, `hardware/samsung`,
+Projects we do have a fork of carry the tag `lineage-24.0-20261229`: device, common, kernel, `hardware/samsung`,
 `lineage-sdk`, Settings, SetupWizard, Aperture, `vendor/mack-apps` and `vendor/amtg`.
 
 ## Get the source
@@ -18,8 +19,8 @@ You need the [normal LineageOS build setup](https://wiki.lineageos.org/devices/)
 
 ```bash
 repo init -u https://github.com/LineageOS/android.git -b lineage-24.0 --git-lfs -g default,gapps
-cp lineage-24.0-20261222.xml .repo/manifests/
-repo init -m lineage-24.0-20261222.xml
+cp lineage-24.0-20261229.xml .repo/manifests/
+repo init -m lineage-24.0-20261229.xml
 repo sync -c -j4
 /path/to/this/folder/apply-patches.sh "$PWD"
 ```
@@ -50,6 +51,16 @@ Google's apps are not part of this source. `vendor/gapps` comes from MindTheGapp
 makefiles and a script with pinned checksums.
 
 ## Fixes that are new in this version
+
+- **Chrome 159 / Brave freeze** (`patches/system_zygote`): the native zygote crashed because kernel 5.4 does not know
+  capability 40, and Android kept retrying. It now skips capabilities the kernel does not have. The second patch
+  (from LineageOS Gerrit) stops a similar crash after days of uptime.
+- **Clock shapes** (`patches/packages_apps_ThemePicker`): tapping the clock opened a Snackbar that could not be loaded
+  in this theme. It is a Toast now.
+- **No internet on some Wi-Fi networks** (`patches/packages_modules_Connectivity`): ignore the invalid IPv6 prefix
+  `::/64`, from GrapheneOS.
+
+## Fixes from build 20261222
 
 - **WPA3 hotspot** (`patches/external_wpa_supplicant_8`): this Wi-Fi chip does the WPA3 handshake in its own firmware,
   so hostapd has to pass the password down and take the key from the chip.
