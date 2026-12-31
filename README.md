@@ -1,5 +1,7 @@
 # Galaxy S21 Exynos (SM-G991B / o1s) on LineageOS 23.2: VoLTE, eSIM, NFC, Wi-Fi, WPA3 hotspot, 60 fps video, charge limit and AoD fixes
 
+> **On LineageOS 24 (Android 17)?** The source, the full manifest and the patches of the current builds are in the [`los24`](los24) folder. The page below was written for LineageOS 23.2 (Android 16).
+
 *Unofficial LineageOS 23.2 (Android 16) for the Samsung Galaxy S21 5G Exynos 2100 (SM-G991B, codename `o1s`), built from the [exy2100](https://github.com/exy2100) trees. Last updated 2026-09-30.*
 
 This page collects the fixes we made on top of the exy2100 lineage-23.2 trees, and where they were submitted. It is written for S21 owners, ROM builders, and their AI agents who search for an error string. Each fix is listed as **symptom (the exact log line) → root cause → fix → how it was verified → where the patch is.**
