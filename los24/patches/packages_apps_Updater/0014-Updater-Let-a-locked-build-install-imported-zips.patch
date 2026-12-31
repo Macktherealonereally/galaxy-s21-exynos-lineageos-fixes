@@ -1,0 +1,74 @@
+From 64bd1cfa30f749451387042a3a4d59df891933b4 Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Fri, 13 Nov 2026 17:24:45 +0100
+Subject: [PATCH 14/29] Updater: Let a locked build install imported zips
+
+The release-key lock is there to keep foreign builds off this
+project's update channel. A zip the user imports by hand does not
+come from that channel, and Android still checks it against the
+build's own OTA certificates, so install it as upstream does.
+
+Say so on the card and in the notification, which no longer claim
+that installing is off.
+
+Change-Id: Ia583f6a496cedaff495ffc496d5ec6427a65c6f4
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ README.md                                            | 12 +++++++++---
+ .../lineageos/updater/controller/UpdaterService.java |  3 ++-
+ app/src/main/res/values/strings.xml                  |  4 ++--
+ 3 files changed, 13 insertions(+), 6 deletions(-)
+
+diff --git a/README.md b/README.md
+index aa5901c..0cfdc52 100644
+--- a/README.md
++++ b/README.md
+@@ -102,9 +102,15 @@ The app only works on a build whose OTA trust store
+ key, which every build without own keys is signed with, only counts on a
+ debuggable build while `lineage.updater.test_base_uri` points it at a test
+ server. On any other build it sends no request,
+-schedules no background check and refuses to download or install, and it says
+-so on the main screen and once in a notification. A ROM that someone else
+-builds from this source therefore never fetches this project's builds.
++schedules no background check and refuses to download or to install a listed
++build, and it says so on the main screen and once in a notification. A ROM
++that someone else builds from this source therefore never fetches this
++project's builds.
++
++The lock and the emergency notices only ever restrict the app's own update
++channel. A zip the user imports by hand ("Install local update") still
++installs on a locked build and under any notice, and neither can touch
++`adb sideload` or an install from SD card or USB in recovery.
+ 
+ To run your own update channel, replace in `signedlist/TrustedKeys.kt`:
+  - the list keys, `release` (and `emergencyRelease` for notices), with your
+diff --git a/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java b/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java
+index aa49b3f..a1ebee8 100644
+--- a/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java
++++ b/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java
+@@ -194,7 +194,8 @@ public class UpdaterService extends Service {
+                 Log.e(TAG, "Update not found: " + downloadId);
+                 return START_NOT_STICKY;
+             }
+-            if (DeviceInfoUtils.isUpdaterLocked()) {
++            // The lock is about this project's channel; a file the user brought is theirs.
++            if (!Update.LOCAL_ID.equals(downloadId) && DeviceInfoUtils.isUpdaterLocked()) {
+                 Log.e(TAG, "The updater is off on this build, not installing " + downloadId);
+                 return START_NOT_STICKY;
+             }
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 6709c71..c094b87 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -223,6 +223,6 @@
+     <string name="local_update_name">Local update</string>
+ 
+     <!-- Shown when this build's OTA certificates are not the project's own -->
+-    <string name="updater_locked_title">Updates are off</string>
+-    <string name="updater_locked_message">This build was not made by the project that runs this update channel, so this app doesn\'t check for, download or install updates.</string>
++    <string name="updater_locked_title">Online updates are off</string>
++    <string name="updater_locked_message">This build was not made by the project that runs this update channel, so this app doesn\'t check for or download updates. An update file you choose yourself can still be installed.</string>
+ </resources>
+-- 
+2.98.0
+

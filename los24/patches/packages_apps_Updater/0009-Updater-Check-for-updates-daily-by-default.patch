@@ -1,0 +1,52 @@
+From 9930a8453029119b522b6b59b9b32303c55c6eab Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Thu, 12 Nov 2026 18:19:16 +0100
+Subject: [PATCH 09/29] Updater: Check for updates daily by default
+
+A weekly check is too slow to notice a build that was pulled back.
+Whoever chose an interval keeps it. A phone that never chose one has
+its periodic check rescheduled to daily at the next boot, which is why
+the boot-time scheduling now updates an existing schedule instead of
+keeping it.
+
+Change-Id: I85a301f40ba2c4a512e80e40e41a98d4f8ba4d0f
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ app/src/main/java/org/lineageos/updater/data/CheckInterval.kt | 2 +-
+ .../org/lineageos/updater/updatescheck/UpdatesCheckWorker.kt  | 4 +++-
+ 2 files changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/app/src/main/java/org/lineageos/updater/data/CheckInterval.kt b/app/src/main/java/org/lineageos/updater/data/CheckInterval.kt
+index 7a5e1e6..54d71aa 100644
+--- a/app/src/main/java/org/lineageos/updater/data/CheckInterval.kt
++++ b/app/src/main/java/org/lineageos/updater/data/CheckInterval.kt
+@@ -14,7 +14,7 @@ enum class CheckInterval(val duration: Duration, val storageValue: String) {
+     MONTHLY(30.days, "monthly");
+ 
+     companion object {
+-        val default = WEEKLY
++        val default = DAILY
+ 
+         fun fromStorageValue(value: String?) =
+             entries.find { it.storageValue == value } ?: default
+diff --git a/app/src/main/java/org/lineageos/updater/updatescheck/UpdatesCheckWorker.kt b/app/src/main/java/org/lineageos/updater/updatescheck/UpdatesCheckWorker.kt
+index 69a081b..199d7a5 100644
+--- a/app/src/main/java/org/lineageos/updater/updatescheck/UpdatesCheckWorker.kt
++++ b/app/src/main/java/org/lineageos/updater/updatescheck/UpdatesCheckWorker.kt
+@@ -81,10 +81,12 @@ class UpdatesCheckWorker(
+                 val prefs =
+                     (context.applicationContext as UpdaterApplication).userPreferencesRepository
+                 if (prefs.getPeriodicCheckEnabled()) {
++                    // UPDATE, not KEEP: a check that was scheduled with an older
++                    // default interval must pick up the current one.
+                     enqueuePeriodicCheck(
+                         context,
+                         prefs.getCheckInterval(),
+-                        ExistingPeriodicWorkPolicy.KEEP
++                        ExistingPeriodicWorkPolicy.UPDATE
+                     )
+                 }
+             }
+-- 
+2.98.0
+

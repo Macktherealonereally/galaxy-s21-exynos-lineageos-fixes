@@ -1,0 +1,37 @@
+From fd6a4427a04548e72c95b8a31a102c645fe48abc Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Wed, 30 Dec 2026 14:46:49 +0100
+Subject: [PATCH] codec2: Refuse streams without a matching color format
+
+MFC decodes 4:2:2 streams (HEVC, VP9), but Codec_OSAL_PixelFormatToColorFormat()
+has no entry for NV16/P210 and returns UNKNOWN. The setup then failed later
+without an error for the client, and the component retried forever: about
+1.5 cores busy until the app was closed. Return VIDEO_ERROR_NOSUPPORT, like
+for streams that MFC itself refuses (e.g. 4:4:4), so the client gets an error.
+
+Test: play an HEVC 4:2:2 8-bit and 10-bit file in Glimpse
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Change-Id: Ic7388b405cd8c4cbac008488bc9d6365a5e62750
+---
+ videocodec/libExynosVideoApi/dec/ExynosVideoDecoder.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/videocodec/libExynosVideoApi/dec/ExynosVideoDecoder.c b/videocodec/libExynosVideoApi/dec/ExynosVideoDecoder.c
+index 9b0c674..8598ba6 100644
+--- a/videocodec/libExynosVideoApi/dec/ExynosVideoDecoder.c
++++ b/videocodec/libExynosVideoApi/dec/ExynosVideoDecoder.c
+@@ -1431,6 +1431,13 @@ static ExynosVideoErrorType MFC_Decoder_Get_Geometry_Outbuf(
+     pOutGeometry->eColorFormat  = Codec_OSAL_PixelFormatToColorFormat(fmt.format);
+     pOutGeometry->nStride       = fmt.stride;
+ 
++    if (pOutGeometry->eColorFormat == VIDEO_COLORFORMAT_UNKNOWN) {
++        /* MFC can decode it (e.g. 4:2:2), but there is no color format for it here */
++        ALOGE("%s: pixel format(0x%x) is not supported", __FUNCTION__, fmt.format);
++        ret = VIDEO_ERROR_NOSUPPORT;
++        goto EXIT;
++    }
++
+     if ((fmt.field == CODEC_OSAL_INTER_TYPE_INTER) ||
+         (fmt.field == CODEC_OSAL_INTER_TYPE_TB) ||
+         (fmt.field == CODEC_OSAL_INTER_TYPE_BT))

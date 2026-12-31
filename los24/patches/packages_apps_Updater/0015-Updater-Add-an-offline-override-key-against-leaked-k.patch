@@ -1,0 +1,978 @@
+From a20025f45f13a58eb0b38af724de17ae8a7691b2 Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Fri, 13 Nov 2026 17:33:03 +0100
+Subject: [PATCH 15/29] Updater: Add an offline override key against leaked
+ keys
+
+Whoever gets hold of a metadata or emergency key and of the place the
+documents are published can publish a list, or a notice that halts
+everything, with the highest possible sequence number. Nothing could
+follow it, and a key could not be taken out of use without a new
+build.
+
+Add a third key set, the override keys, and a document only they can
+sign, v1/<image>/override.json. It is fetched before the other
+documents and names the IDs of keys that are no longer trusted:
+ - a document signed by such a key is refused;
+ - what such a key signed earlier no longer counts: its notice is not
+   used, the builds from its list are dropped, and its sequence number
+   no longer binds the keys that are still trusted.
+   For this the ID of the key that signed the last accepted document
+   is now stored with its sequence number.
+
+An override document names keys and nothing else, so it cannot offer
+or install a build. It has its own sequence number and the same size,
+type and image checks as the other documents. Override keys sign no
+other document, no other key signs an override document, and an
+override key cannot be distrusted. The release list is empty for now:
+no override document is accepted and none is asked for. Without a
+published document the check costs one request that ends in a 404.
+
+The emergency development keys get a second key, so that there is one
+left to carry on with when the first is distrusted on a test build.
+
+Change-Id: Ie54b89954c83daf1c06e1f4db8981354ad920f66
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ README.md                                     |  63 ++++-
+ .../updater/data/AppStateRepository.kt        |  57 ++++-
+ .../updater/data/UpdatesRepository.kt         |  10 +-
+ .../network/UpdatesNetworkDataSource.kt       |  43 +++-
+ .../updater/signedlist/SignedListVerifier.kt  |  79 +++++-
+ .../updater/signedlist/TrustedKeys.kt         |  33 ++-
+ .../updater/signedlist/UpdateSources.kt       |   6 +
+ .../updater/signedlist/KeyOverrideTest.kt     | 236 ++++++++++++++++++
+ .../signedlist/emergency-ng-max-seq-halt.json |   6 +
+ .../emergency-ng-next-key-seq1.json           |   6 +
+ .../signedlist/emergency-ng-override-key.json |   6 +
+ .../signedlist/override-ng-emergency-key.json |   6 +
+ .../signedlist/override-ng-forged-key-id.json |   6 +
+ .../signedlist/override-ng-metadata-key.json  |   6 +
+ .../signedlist/override-ng-seq2.json          |   6 +
+ 15 files changed, 540 insertions(+), 29 deletions(-)
+ create mode 100644 app/src/test/java/org/lineageos/updater/signedlist/KeyOverrideTest.kt
+ create mode 100644 app/src/test/resources/signedlist/emergency-ng-max-seq-halt.json
+ create mode 100644 app/src/test/resources/signedlist/emergency-ng-next-key-seq1.json
+ create mode 100644 app/src/test/resources/signedlist/emergency-ng-override-key.json
+ create mode 100644 app/src/test/resources/signedlist/override-ng-emergency-key.json
+ create mode 100644 app/src/test/resources/signedlist/override-ng-forged-key-id.json
+ create mode 100644 app/src/test/resources/signedlist/override-ng-metadata-key.json
+ create mode 100644 app/src/test/resources/signedlist/override-ng-seq2.json
+
+diff --git a/README.md b/README.md
+index 0cfdc52..0c1016d 100644
+--- a/README.md
++++ b/README.md
+@@ -12,7 +12,8 @@ Update lists
+ ------------
+ The app only uses update lists that are signed with one of the metadata keys
+ baked into `signedlist/TrustedKeys.kt` (ECDSA P-256 / SHA-256; current + next key
+-for rotation; development keys are only trusted on debuggable builds).
++for rotation; development keys are only trusted on debuggable builds), unless
++an override document took the trust from that key (see below).
+ 
+ A list is fetched from `<base>/v1/<image>/<channel>.json`, where `<image>` is
+ `<ro.lineage.device>_<ro.updater.variant>` (for example `o1s_ng`), so each
+@@ -91,6 +92,54 @@ with a higher `seq` replaces it.
+ A notice that fails any check is ignored, and so is a failure to fetch one;
+ neither stops the update check.
+ 
++Override documents
++------------------
++If a metadata or emergency key leaks together with the place the documents
++are published, someone can publish a list or a "halt" notice with the highest
++possible `seq`, and nothing could ever follow it. The override key is for
++that. It is kept offline and signs only override documents,
++`<stable base>/v1/<image>/override.json`, which both channels read before
++everything else in a check:
++```json
++{
++  "format": 1, "type": "override", "image": "o1s_ng", "seq": 1,
++  "issued_at": "2026-11-09T04:53:20Z",
++  "distrust": ["emergency-2026a"]
++}
++```
++A key named in `distrust` is no longer trusted: its documents are refused, and
++what it signed earlier no longer counts. A notice of that key is lifted, the
++builds from its list are dropped, and the sequence number of its last document
++no longer binds the keys that are still trusted, so the next key can publish
++with any number. The sequence number of a document that a
++still trusted key signed stays as it is. An ID that no baked key has is
++ignored. An override key cannot be distrusted.
++
++An override document can do nothing else: it names keys, never builds. It has
++its own `seq`, never expires, and the one with the highest `seq` stays in
++force until a higher one replaces it. A key that the newer one no longer names
++is trusted again, with everything it signed, so only drop a key that was named
++by mistake. Normally there is no such file (HTTP 404), and while
++`TrustedKeys.overrideRelease` is empty the app does not ask for it. A phone
++forgets it with a factory reset, so it must stay published until a build
++without the leaked key is out. An override document that fails a check is
++ignored, like a notice.
++
++Keys and what each can do
++-------------------------
++All are ECDSA P-256 keys baked into `signedlist/TrustedKeys.kt`; each set has
++a development twin that only debuggable builds trust.
++
++| Key set | Signs | Can | Cannot |
++|---|---|---|---|
++| Metadata (`release`) | update lists | offer builds from the allowed download addresses | sign a notice or an override document; make a build installable that Android's own OTA signature check refuses |
++| Emergency (`emergencyRelease`) | emergency notices | withdraw listed builds, pause the channel (`halt`), show a message | offer or install anything; sign a list or an override document |
++| Override (`overrideRelease`, offline) | override documents | take the trust from metadata and emergency keys, which also undoes what they signed | offer, withdraw or install anything; sign any other document; be distrusted |
++
++Keep a current and a next key in the metadata and in the emergency set:
++after one is distrusted, the other one carries on. None of these keys and
++documents reaches beyond the app's own channel (see "Building your own").
++
+ Host tests: `atest UpdaterSignedListTests`.
+ 
+ 
+@@ -107,14 +156,14 @@ build, and it says so on the main screen and once in a notification. A ROM
+ that someone else builds from this source therefore never fetches this
+ project's builds.
+ 
+-The lock and the emergency notices only ever restrict the app's own update
+-channel. A zip the user imports by hand ("Install local update") still
+-installs on a locked build and under any notice, and neither can touch
+-`adb sideload` or an install from SD card or USB in recovery.
++The lock, the emergency notices and the override documents only ever restrict
++the app's own update channel. A zip the user imports by hand ("Install local
++update") still installs on a locked build and under any notice, and none of
++them can touch `adb sideload` or an install from SD card or USB in recovery.
+ 
+ To run your own update channel, replace in `signedlist/TrustedKeys.kt`:
+- - the list keys, `release` (and `emergencyRelease` for notices), with your
+-   own public keys,
++ - the list keys, `release` (and `emergencyRelease` for notices,
++   `overrideRelease` for override documents), with your own public keys,
+  - `releaseCerts` with the fingerprint of your release certificate
+    (`openssl x509 -in releasekey.x509.pem -noout -fingerprint -sha256`,
+    lowercase, without colons),
+diff --git a/app/src/main/java/org/lineageos/updater/data/AppStateRepository.kt b/app/src/main/java/org/lineageos/updater/data/AppStateRepository.kt
+index 624811a..91b2a07 100644
+--- a/app/src/main/java/org/lineageos/updater/data/AppStateRepository.kt
++++ b/app/src/main/java/org/lineageos/updater/data/AppStateRepository.kt
+@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.first
+ import kotlinx.coroutines.flow.map
+ import kotlinx.coroutines.runBlocking
+ import org.lineageos.updater.deviceinfo.DeviceInfoUtils
++import org.lineageos.updater.signedlist.Channel
+ import org.lineageos.updater.signedlist.EmergencyNotice
+ import org.lineageos.updater.signedlist.SignedDocument
+ import org.lineageos.updater.signedlist.SignedListVerifier
+@@ -57,12 +58,16 @@ class AppStateRepository(context: Context) {
+      * What the last accepted signed document for [image] looked like. Used to
+      * refuse older documents (replay) and ones a wrong clock would revive. The
+      * documents of an image are told apart by their file name: the channel for
+-     * an update list, see [UpdateSources] for the emergency notice.
++     * an update list, see [UpdateSources] for the others.
+      */
+     data class SignedListState(
+         val lastSeq: Long = 0,
+         val lastPayloadSha256: String? = null,
+         val highestIssuedAt: Long = 0,
++        /** ID of the key that signed that document, null if none or not known. */
++        val lastKeyId: String? = null,
++        /** IDs of the keys that the override document in force no longer trusts. */
++        val distrustedKeys: Set<String> = emptySet(),
+     )
+ 
+     private fun seqKey(image: String, name: String) =
+@@ -71,9 +76,24 @@ class AppStateRepository(context: Context) {
+     private fun shaKey(image: String, name: String) =
+         stringPreferencesKey("signed_list_sha256_${image}_$name")
+ 
++    private fun keyIdKey(image: String, name: String) =
++        stringPreferencesKey("signed_list_key_id_${image}_$name")
++
+     private fun payloadKey(image: String, name: String) =
+         stringPreferencesKey("signed_payload_${image}_$name")
+ 
++    private fun Preferences.distrustedKeys(image: String): Set<String> =
++        this[payloadKey(image, UpdateSources.OVERRIDE_NAME)]
++            ?.let(SignedListVerifier::overrideFromPayload)?.distrust ?: emptySet()
++
++    /**
++     * Whether the last accepted document [name] was signed by a key that the
++     * override document in force no longer trusts. Such a document no longer
++     * counts: its content is not used and its sequence number binds nobody.
++     */
++    private fun Preferences.isDistrusted(image: String, name: String) =
++        this[keyIdKey(image, name)] in distrustedKeys(image)
++
+     private val highestIssuedAtKey = longPreferencesKey("signed_list_highest_issued_at")
+ 
+     private val listExpiresAtKey = longPreferencesKey("signed_list_expires_at")
+@@ -84,12 +104,15 @@ class AppStateRepository(context: Context) {
+             lastSeq = preferences[seqKey(image, name)] ?: 0,
+             lastPayloadSha256 = preferences[shaKey(image, name)],
+             highestIssuedAt = preferences[highestIssuedAtKey] ?: 0,
++            lastKeyId = preferences[keyIdKey(image, name)],
++            distrustedKeys = preferences.distrustedKeys(image),
+         )
+     }
+ 
+     suspend fun setSignedListAccepted(
+         image: String,
+         channel: String,
++        keyId: String,
+         seq: Long,
+         payloadSha256: String,
+         issuedAt: Long,
+@@ -97,7 +120,12 @@ class AppStateRepository(context: Context) {
+     ) {
+         appState.edit { preferences ->
+             // Two checks can overlap; never go back to the older list.
+-            if (seq < (preferences[seqKey(image, channel)] ?: 0)) return@edit
++            if (!preferences.isDistrusted(image, channel) &&
++                seq < (preferences[seqKey(image, channel)] ?: 0)
++            ) {
++                return@edit
++            }
++            preferences[keyIdKey(image, channel)] = keyId
+             preferences[seqKey(image, channel)] = seq
+             preferences[shaKey(image, channel)] = payloadSha256
+             preferences[listExpiresAtKey] = expiresAt
+@@ -119,10 +147,25 @@ class AppStateRepository(context: Context) {
+ 
+     fun isSignedListExpiredBlocking(): Boolean = runBlocking { isSignedListExpired() }
+ 
+-    /** Remembers an accepted emergency notice, with its content. */
++    /**
++     * Whether the builds offered on [channel] came from a list signed by a key
++     * that is no longer trusted.
++     */
++    suspend fun isSignedListDistrusted(image: String, channel: Channel): Boolean =
++        appState.data.first().isDistrusted(image, channel.id)
++
++    /**
++     * Remembers an accepted emergency notice or override document, with its
++     * content.
++     */
+     suspend fun setSignedDocumentAccepted(image: String, name: String, document: SignedDocument<*>) {
+         appState.edit { preferences ->
+-            if (document.seq < (preferences[seqKey(image, name)] ?: 0)) return@edit
++            if (!preferences.isDistrusted(image, name) &&
++                document.seq < (preferences[seqKey(image, name)] ?: 0)
++            ) {
++                return@edit
++            }
++            preferences[keyIdKey(image, name)] = document.keyId
+             preferences[seqKey(image, name)] = document.seq
+             preferences[shaKey(image, name)] = document.payloadSha256
+             preferences[payloadKey(image, name)] = document.payload
+@@ -131,9 +174,13 @@ class AppStateRepository(context: Context) {
+         }
+     }
+ 
++    /** The stored content of the document [name], unless its key is no longer trusted. */
++    private fun Preferences.payload(image: String, name: String): String? =
++        this[payloadKey(image, name)].takeUnless { isDistrusted(image, name) }
++
+     /** The emergency notice in force, if any. */
+     val emergencyFlow: Flow<EmergencyNotice?> = appState.data.map { preferences ->
+-        DeviceInfoUtils.image?.let { preferences[payloadKey(it, UpdateSources.EMERGENCY_NAME)] }
++        DeviceInfoUtils.image?.let { preferences.payload(it, UpdateSources.EMERGENCY_NAME) }
+             ?.let(SignedListVerifier::emergencyFromPayload)
+     }.distinctUntilChanged()
+ 
+diff --git a/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt b/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
+index aee2fc7..bf9090a 100644
+--- a/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
++++ b/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
+@@ -85,7 +85,8 @@ class UpdatesRepository(
+     /**
+      * Fetches available updates from the server and syncs the local database. Callers
+      * observe [observeLocalUpdates] for results — Room only emits when the stored data
+-     * actually changes. The emergency notice is refreshed on the way.
++     * actually changes. The override document and the emergency notice are refreshed
++     * on the way.
+      *
+      * @param notify post a notification if a new update is found (for background checks).
+      * @return the timestamp of the fetch, or null if skipped: the updater is locked
+@@ -100,9 +101,16 @@ class UpdatesRepository(
+         val source = source()
+ 
+         val emergency = withContext(Dispatchers.IO) {
++            // First, so that what follows is checked against the keys still trusted.
++            networkDataSource.refreshOverride()
+             networkDataSource.refreshEmergency()
+             appStateRepository.getEmergency()
+         }
++        // Builds from a list whose key is no longer trusted go at once as well.
++        val image = DeviceInfoUtils.image
++        if (image != null && appStateRepository.isSignedListDistrusted(image, source.first)) {
++            removeListedUpdates()
++        }
+         // Withdrawn builds go at once (a running download is stopped), whatever
+         // happens to the update list below.
+         if (emergency != null) removeListedUpdates { emergency.withdraws(it.downloadId) }
+diff --git a/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt b/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt
+index 481b74c..77bb22f 100644
+--- a/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt
++++ b/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt
+@@ -45,8 +45,8 @@ class UpdateCheckException(val kind: Kind, message: String, cause: Throwable? =
+ 
+ /**
+  * Fetches the signed documents for this build's image: the update list of the
+- * selected channel and the emergency notice. Only documents signed with one of
+- * [TrustedKeys] are used.
++ * selected channel, the emergency notice and the override document. Only
++ * documents signed with one of [TrustedKeys] are used.
+  */
+ class UpdatesNetworkDataSource(
+     private val userPreferencesRepository: UserPreferencesRepository,
+@@ -65,6 +65,10 @@ class UpdatesNetworkDataSource(
+         SignedListVerifier(TrustedKeys.emergencyForBuild(DeviceInfoUtils.isDebuggable))
+     }
+ 
++    private val overrideVerifier by lazy {
++        SignedListVerifier(TrustedKeys.overrideForBuild(DeviceInfoUtils.isDebuggable))
++    }
++
+     /** Returns the verified entries, or null when no list is published for this image. */
+     suspend fun fetchUpdates(): List<NetworkUpdate>? {
+         val channel = userPreferencesRepository.getChannel()
+@@ -98,7 +102,8 @@ class UpdatesNetworkDataSource(
+         }
+         Log.i(TAG, "Accepted list $image/${channel.id} seq ${list.seq} (key ${list.keyId})")
+         appStateRepository.setSignedListAccepted(
+-            image, channel.id, list.seq, list.payloadSha256, list.issuedAt, list.expiresAt
++            image, channel.id, list.keyId, list.seq, list.payloadSha256, list.issuedAt,
++            list.expiresAt,
+         )
+         return list.updates.map { it.toNetworkUpdate() }
+     }
+@@ -127,6 +132,36 @@ class UpdatesNetworkDataSource(
+         }
+     }
+ 
++    /**
++     * Fetches the override document of this image and stores it if it
++     * verifies. It is read from where the stable lists are, like the emergency
++     * notice, and normally there is none. A failure never fails the update
++     * check; the override document already stored stays in force.
++     */
++    suspend fun refreshOverride() {
++        // Without an override key nothing could verify, so don't ask.
++        if (TrustedKeys.overrideForBuild(DeviceInfoUtils.isDebuggable).isEmpty()) return
++        try {
++            val image = image()
++            val name = UpdateSources.OVERRIDE_NAME
++            val url = UpdateSources.overrideUrl(baseUrl(Channel.STABLE), image)
++            val body = fetch(url, testerId = null) ?: return
++            val document = overrideVerifier.verifyOverride(
++                body, expectation(image, Channel.STABLE, name)
++            )
++            appStateRepository.setSignedDocumentAccepted(image, name, document)
++            Log.i(
++                TAG,
++                "Accepted override document $image seq ${document.seq} (key ${document.keyId}), " +
++                        "keys no longer trusted: ${document.content.distrust}",
++            )
++        } catch (e: SignedListException) {
++            Log.w(TAG, "Ignoring override document: ${e.reason} ${e.message}")
++        } catch (e: IOException) {
++            Log.w(TAG, "Could not fetch the override document: ${e.message}")
++        }
++    }
++
+     private fun image(): String = DeviceInfoUtils.image ?: throw UpdateCheckException(
+         UpdateCheckException.Kind.NOT_CONFIGURED,
+         "No image for device '${DeviceInfoUtils.device}' variant '${DeviceInfoUtils.variant}'",
+@@ -170,6 +205,8 @@ class UpdatesNetworkDataSource(
+             lastPayloadSha256 = state.lastPayloadSha256,
+             highestIssuedAt = state.highestIssuedAt,
+             minSeq = 1,
++            lastKeyId = state.lastKeyId,
++            distrustedKeys = state.distrustedKeys,
+         )
+     }
+ 
+diff --git a/app/src/main/java/org/lineageos/updater/signedlist/SignedListVerifier.kt b/app/src/main/java/org/lineageos/updater/signedlist/SignedListVerifier.kt
+index 4c0b8e8..c461c4d 100644
+--- a/app/src/main/java/org/lineageos/updater/signedlist/SignedListVerifier.kt
++++ b/app/src/main/java/org/lineageos/updater/signedlist/SignedListVerifier.kt
+@@ -27,7 +27,8 @@ import java.util.Base64
+ private val SHA256_REGEX = Regex("^[0-9a-f]{64}$")
+ 
+ /**
+- * Verifies signed documents: update lists and emergency notices.
++ * Verifies signed documents: update lists, emergency notices and override
++ * documents.
+  *
+  * A document is a JSON envelope:
+  * ```
+@@ -58,6 +59,10 @@ class SignedListVerifier(trustedKeys: List<TrustedKey>) {
+         val minSeq: Long = TrustedKeys.MIN_SEQ,
+         /** Decides whether an entry's download URL is acceptable. */
+         val isAllowedUrl: (String) -> Boolean = { false },
++        /** ID of the key that signed the last accepted document, null if none or not known. */
++        val lastKeyId: String? = null,
++        /** IDs of the keys that the override document in force no longer trusts. */
++        val distrustedKeys: Set<String> = emptySet(),
+     )
+ 
+     /** The parts of an envelope that matter once its signature checked out. */
+@@ -111,6 +116,23 @@ class SignedListVerifier(trustedKeys: List<TrustedKey>) {
+         )
+     }
+ 
++    /**
++     * Verifies [raw] and returns the override document in it, or throws
++     * [SignedListException]. Like an emergency notice it has no channel and
++     * never expires. The verifier must have been made with the override keys;
++     * no override document can take the trust from one of those.
++     */
++    fun verifyOverride(raw: ByteArray, expect: Expectation): SignedDocument<KeyOverride> {
++        val verified = verifyEnvelope(raw)
++        val header = parseHeader(
++            verified, TYPE_OVERRIDE, expect.copy(distrustedKeys = emptySet()), perChannel = false,
++        )
++        return SignedDocument(
++            verified.keyId, header.seq, header.issuedAt, verified.sha256,
++            String(verified.bytes), parseOverride(header.payload),
++        )
++    }
++
+     private class Header(
+         val payload: JsonObject,
+         val seq: Long,
+@@ -119,9 +141,9 @@ class SignedListVerifier(trustedKeys: List<TrustedKey>) {
+     )
+ 
+     /**
+-     * The checks every payload gets: format, type, image and sequence number,
+-     * and for documents that belong to a channel ([perChannel]) also the channel
+-     * and the validity window.
++     * The checks every payload gets: a key that is still trusted, format,
++     * type, image and sequence number, and for documents that belong to a
++     * channel ([perChannel]) also the channel and the validity window.
+      */
+     private fun parseHeader(
+         verified: VerifiedPayload,
+@@ -129,6 +151,9 @@ class SignedListVerifier(trustedKeys: List<TrustedKey>) {
+         expect: Expectation,
+         perChannel: Boolean = true,
+     ): Header {
++        if (verified.keyId in expect.distrustedKeys) {
++            fail(Reason.DISTRUSTED_KEY, "key ${verified.keyId} is no longer trusted")
++        }
+         val p = parseObject(decodeUtf8(verified.bytes), "payload")
+         val format = p.long("format")
+         if (format != 1L) fail(Reason.UNSUPPORTED_FORMAT, "payload format $format")
+@@ -160,10 +185,13 @@ class SignedListVerifier(trustedKeys: List<TrustedKey>) {
+             if (expiresAt <= effectiveNow) fail(Reason.EXPIRED, "list expired")
+         }
+ 
+-        if (seq < expect.minSeq || seq < expect.lastSeq) {
+-            fail(Reason.REPLAYED, "seq $seq is older than ${maxOf(expect.minSeq, expect.lastSeq)}")
++        // What a key that is no longer trusted signed does not count: it may
++        // have used up the highest numbers to lock the trusted keys out.
++        val lastSeq = if (expect.lastKeyId in expect.distrustedKeys) 0 else expect.lastSeq
++        if (seq < expect.minSeq || seq < lastSeq) {
++            fail(Reason.REPLAYED, "seq $seq is older than ${maxOf(expect.minSeq, lastSeq)}")
+         }
+-        if (seq == expect.lastSeq && expect.lastPayloadSha256 != null &&
++        if (seq == lastSeq && expect.lastPayloadSha256 != null &&
+             verified.sha256 != expect.lastPayloadSha256
+         ) {
+             fail(Reason.REPLAYED, "different list with the same seq $seq")
+@@ -224,6 +252,7 @@ class SignedListVerifier(trustedKeys: List<TrustedKey>) {
+         const val MAX_ENTRIES = 64
+         const val TYPE_UPDATES = "updates"
+         const val TYPE_EMERGENCY = "emergency"
++        const val TYPE_OVERRIDE = "override"
+         const val SIGNATURE_ALGORITHM = "SHA256withECDSA"
+         const val MAX_CLOCK_SKEW_SECONDS = 24L * 3600
+         const val MAX_VALIDITY_SECONDS = 400L * 24 * 3600
+@@ -251,6 +280,10 @@ class SignedListVerifier(trustedKeys: List<TrustedKey>) {
+         fun emergencyFromPayload(payload: String): EmergencyNotice? =
+             runCatching { parseEmergency(parseObject(payload, "payload")) }.getOrNull()
+ 
++        /** Reads the override back from a payload that [verifyOverride] accepted earlier. */
++        fun overrideFromPayload(payload: String): KeyOverride? =
++            runCatching { parseOverride(parseObject(payload, "payload")) }.getOrNull()
++
+         private fun parseEmergency(p: JsonObject): EmergencyNotice {
+             val withdrawn = p["withdrawn"] as? JsonArray ?: fail(Reason.MALFORMED, "withdrawn missing")
+             if (withdrawn.size > MAX_ENTRIES) fail(Reason.TOO_LARGE, "too many entries")
+@@ -264,6 +297,17 @@ class SignedListVerifier(trustedKeys: List<TrustedKey>) {
+             )
+         }
+ 
++        private fun parseOverride(p: JsonObject): KeyOverride {
++            val distrust = p["distrust"] as? JsonArray ?: fail(Reason.MALFORMED, "distrust missing")
++            if (distrust.size > MAX_ENTRIES) fail(Reason.TOO_LARGE, "too many entries")
++            return KeyOverride(
++                distrust = distrust.map { e ->
++                    (e as? JsonPrimitive)?.takeIf { it.isString && KEY_ID_REGEX.matches(it.content) }
++                        ?.content ?: fail(Reason.BAD_ENTRY, "distrust entry is not a key ID")
++                }.toSet(),
++            )
++        }
++
+         private fun decodeKey(spki: String): PublicKey {
+             val key = KeyFactory.getInstance("EC")
+                 .generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(spki)))
+@@ -359,8 +403,8 @@ class SignedListVerifier(trustedKeys: List<TrustedKey>) {
+ }
+ 
+ enum class Reason {
+-    TOO_LARGE, MALFORMED, UNSUPPORTED_FORMAT, UNKNOWN_KEY, BAD_SIGNATURE, WRONG_TYPE,
+-    WRONG_IMAGE, WRONG_CHANNEL, NOT_YET_VALID, EXPIRED, REPLAYED, BAD_ENTRY,
++    TOO_LARGE, MALFORMED, UNSUPPORTED_FORMAT, UNKNOWN_KEY, DISTRUSTED_KEY, BAD_SIGNATURE,
++    WRONG_TYPE, WRONG_IMAGE, WRONG_CHANNEL, NOT_YET_VALID, EXPIRED, REPLAYED, BAD_ENTRY,
+ }
+ 
+ class SignedListException(val reason: Reason, message: String) : Exception(message)
+@@ -393,11 +437,11 @@ data class SignedUpdateEntry(
+     val headline: String?,
+ )
+ 
+-/** A verified emergency notice. */
++/** A verified emergency notice or override document. */
+ class SignedDocument<T>(
+     val keyId: String,
+     val seq: Long,
+-    /** 0 for a document without a validity window (an emergency notice). */
++    /** 0 for a document without a validity window (an emergency notice or override). */
+     val issuedAt: Long,
+     val payloadSha256: String,
+     /** The signed payload; stored so the content can be read back later. */
+@@ -424,3 +468,16 @@ data class EmergencyNotice(
+     fun withdraws(downloadId: String) =
+         downloadId in withdrawn || (halt && SHA256_REGEX.matches(downloadId))
+ }
++
++/**
++ * What the offline override key takes back. It stays in force until an
++ * override document with a higher sequence number replaces it, and cannot
++ * offer or install anything itself.
++ */
++data class KeyOverride(
++    /**
++     * IDs of metadata and emergency keys that are no longer trusted. Their
++     * documents are refused, and what they signed earlier no longer counts.
++     */
++    val distrust: Set<String>,
++)
+diff --git a/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt b/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt
+index f08e8e8..0e0c6d7 100644
+--- a/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt
++++ b/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt
+@@ -10,7 +10,8 @@ import java.security.cert.CertificateFactory
+ import java.util.zip.ZipFile
+ 
+ /**
+- * A public key that may sign update lists, or emergency notices.
++ * A public key that may sign update lists, emergency notices, or override
++ * documents.
+  *
+  * @property id the `key_id` the list envelope names.
+  * @property spki the X.509 SubjectPublicKeyInfo (DER, base64) of an ECDSA P-256 key.
+@@ -71,16 +72,41 @@ object TrustedKeys {
+         // END EMERGENCY RELEASE KEYS
+     )
+ 
+-    /** Development key for emergency notices, only trusted on debuggable builds. */
++    /** Development keys for emergency notices, only trusted on debuggable builds. */
+     val emergencyDevelopment: List<TrustedKey> = listOf(
+         // BEGIN EMERGENCY DEVELOPMENT KEYS
+         TrustedKey(
+             "test-emergency-2026a",
+             "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEEWqV8bEP77V64thkCupf5uBBJFy7fED8gyCG6ZvQ0dgIZq/bI6EaRT64UxPhKrz4+a/F6gxxRruM9XfLyMJ38Q==",
+         ),
++        TrustedKey(
++            "test-emergency-2026b",
++            "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE1TURKGPKcUqYULaLbnOIwHFP4REkGktZ8lCJmjUp5RXcgp/rsm4//FmBxCj8CzVJn9W3T2LFsiKz+re0Z5GvvA==",
++        ),
+         // END EMERGENCY DEVELOPMENT KEYS
+     )
+ 
++    /**
++     * Override keys, trusted on every build. An override key is kept offline
++     * and signs nothing but override documents, which take the trust from
++     * metadata or emergency keys that leaked. While this list is empty, no
++     * override document is accepted.
++     */
++    val overrideRelease: List<TrustedKey> = listOf(
++        // BEGIN OVERRIDE RELEASE KEYS
++        // END OVERRIDE RELEASE KEYS
++    )
++
++    /** Development key for override documents, only trusted on debuggable builds. */
++    val overrideDevelopment: List<TrustedKey> = listOf(
++        // BEGIN OVERRIDE DEVELOPMENT KEYS
++        TrustedKey(
++            "test-override-2026a",
++            "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEsFlDyhGhUnqsiNEzLk9grUrS0kpKNUFyHYvRWobUG0fJBIrcC32vllc2qEab4mn2csgCeFAM9HE8jc9DZBoeEw==",
++        ),
++        // END OVERRIDE DEVELOPMENT KEYS
++    )
++
+     /**
+      * SHA-256 fingerprints (of the DER encoding, lowercase hex) of the
+      * certificates this project signs its builds with. The updater only works
+@@ -141,4 +167,7 @@ object TrustedKeys {
+ 
+     fun emergencyForBuild(debuggable: Boolean): List<TrustedKey> =
+         if (debuggable) emergencyRelease + emergencyDevelopment else emergencyRelease
++
++    fun overrideForBuild(debuggable: Boolean): List<TrustedKey> =
++        if (debuggable) overrideRelease + overrideDevelopment else overrideRelease
+ }
+diff --git a/app/src/main/java/org/lineageos/updater/signedlist/UpdateSources.kt b/app/src/main/java/org/lineageos/updater/signedlist/UpdateSources.kt
+index 0e2f580..19b3b96 100644
+--- a/app/src/main/java/org/lineageos/updater/signedlist/UpdateSources.kt
++++ b/app/src/main/java/org/lineageos/updater/signedlist/UpdateSources.kt
+@@ -28,6 +28,9 @@ object UpdateSources {
+     /** File name (without .json) of the emergency notice of an image. */
+     const val EMERGENCY_NAME = "emergency"
+ 
++    /** File name (without .json) of the override document of an image. */
++    const val OVERRIDE_NAME = "override"
++
+     /**
+      * Sent as User-Agent with every request. The platform's default names the
+      * phone model and the build.
+@@ -64,6 +67,9 @@ object UpdateSources {
+     /** Emergency notices are per image, for both channels, next to the stable list. */
+     fun emergencyUrl(baseUrl: String, image: String) = documentUrl(baseUrl, image, EMERGENCY_NAME)
+ 
++    /** Override documents are per image as well, next to the stable list. */
++    fun overrideUrl(baseUrl: String, image: String) = documentUrl(baseUrl, image, OVERRIDE_NAME)
++
+     private fun documentUrl(baseUrl: String, image: String, name: String) =
+         "${baseUrl.trimEnd('/')}/v1/$image/$name.json"
+ 
+diff --git a/app/src/test/java/org/lineageos/updater/signedlist/KeyOverrideTest.kt b/app/src/test/java/org/lineageos/updater/signedlist/KeyOverrideTest.kt
+new file mode 100644
+index 0000000..2dff87b
+--- /dev/null
++++ b/app/src/test/java/org/lineageos/updater/signedlist/KeyOverrideTest.kt
+@@ -0,0 +1,236 @@
++/*
++ * SPDX-FileCopyrightText: The LineageOS Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package org.lineageos.updater.signedlist
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Assert.fail
++import org.junit.Test
++import org.lineageos.updater.signedlist.SignedListVerifierTest.Companion.NOW
++import java.util.Base64
++
++/**
++ * Host tests for override documents and for what they do to the other
++ * documents. As in [SignedListVerifierTest], the fixtures were written by the
++ * release tooling with the development keys.
++ */
++class KeyOverrideTest {
++
++    private val verifier = SignedListVerifier(TrustedKeys.development)
++    private val emergencyVerifier = SignedListVerifier(TrustedKeys.emergencyDevelopment)
++    private val overrideVerifier = SignedListVerifier(TrustedKeys.overrideDevelopment)
++
++    private val distrusted = setOf("test-emergency-2026a", "test-meta-2026a", "no-such-key")
++
++    private fun fixture(name: String): ByteArray =
++        javaClass.getResourceAsStream("/signedlist/$name")!!.use { it.readBytes() }
++
++    private fun expect(
++        image: String = "o1s_ng",
++        lastSeq: Long = 0,
++        lastSha: String? = null,
++        lastKeyId: String? = null,
++        distrustedKeys: Set<String> = emptySet(),
++    ) = SignedListVerifier.Expectation(
++        image, "stable", NOW, lastSeq, lastSha, minSeq = 1,
++        isAllowedUrl = UpdateSources.UrlPolicy(Channel.STABLE)::isAllowedDownload,
++        lastKeyId = lastKeyId, distrustedKeys = distrustedKeys,
++    )
++
++    private fun assertRejected(reason: Reason, verify: () -> Any) {
++        try {
++            verify()
++            fail("expected $reason")
++        } catch (e: SignedListException) {
++            assertEquals(e.message, reason, e.reason)
++        }
++    }
++
++    @Test
++    fun overrideDocumentIsAccepted() {
++        val document = overrideVerifier.verifyOverride(fixture("override-ng-seq2.json"), expect())
++        assertEquals(2, document.seq)
++        assertEquals("test-override-2026a", document.keyId)
++        assertEquals(KeyOverride(distrusted), document.content)
++        // What gets stored can be read back without the envelope.
++        assertEquals(document.content, SignedListVerifier.overrideFromPayload(document.payload))
++        assertNull(SignedListVerifier.overrideFromPayload("""{"distrust":["Not A Key ID"]}"""))
++        // It never expires.
++        overrideVerifier.verifyOverride(
++            fixture("override-ng-seq2.json"), expect().copy(nowSeconds = NOW + 4000L * 86400)
++        )
++    }
++
++    @Test
++    fun replayedOrForeignOverrideIsRejected() {
++        val raw = fixture("override-ng-seq2.json")
++        assertRejected(Reason.REPLAYED) {
++            overrideVerifier.verifyOverride(raw, expect(lastSeq = 3))
++        }
++        assertRejected(Reason.REPLAYED) {
++            overrideVerifier.verifyOverride(raw, expect(lastSeq = 2, lastSha = "0".repeat(64)))
++        }
++        assertRejected(Reason.WRONG_IMAGE) {
++            overrideVerifier.verifyOverride(raw, expect(image = "o1s_mtg"))
++        }
++        // The signature covers the payload: a changed one is refused.
++        val envelope = String(raw)
++        val b64 = Regex("\"payload\": \"([^\"]+)\"").find(envelope)!!.groupValues[1]
++        val payload = String(Base64.getDecoder().decode(b64))
++        assertTrue("test-meta-2026a" in payload)
++        val edited = Base64.getEncoder()
++            .encodeToString(payload.replace("test-meta-2026a", "test-meta-2026b").toByteArray())
++        assertRejected(Reason.BAD_SIGNATURE) {
++            overrideVerifier.verifyOverride(envelope.replace(b64, edited).toByteArray(), expect())
++        }
++        val big = envelope.trimEnd().removeSuffix("}") +
++                ",\"pad\":\"" + "x".repeat(SignedListVerifier.MAX_DOCUMENT_BYTES) + "\"}"
++        assertRejected(Reason.TOO_LARGE) {
++            overrideVerifier.verifyOverride(big.toByteArray(), expect())
++        }
++    }
++
++    @Test
++    fun overrideDocumentNeedsAnOverrideKey() {
++        // Neither a metadata key nor an emergency key can sign one...
++        assertRejected(Reason.UNKNOWN_KEY) {
++            overrideVerifier.verifyOverride(fixture("override-ng-metadata-key.json"), expect())
++        }
++        assertRejected(Reason.UNKNOWN_KEY) {
++            overrideVerifier.verifyOverride(fixture("override-ng-emergency-key.json"), expect())
++        }
++        // ...also when it claims the override key's ID...
++        assertRejected(Reason.BAD_SIGNATURE) {
++            overrideVerifier.verifyOverride(fixture("override-ng-forged-key-id.json"), expect())
++        }
++        // ...and where those keys are trusted, an override document is not what is read.
++        assertRejected(Reason.WRONG_TYPE) {
++            verifier.verifyUpdateList(fixture("override-ng-metadata-key.json"), expect())
++        }
++        assertRejected(Reason.WRONG_TYPE) {
++            emergencyVerifier.verifyEmergency(fixture("override-ng-emergency-key.json"), expect())
++        }
++    }
++
++    @Test
++    fun overrideKeySignsNothingElse() {
++        val notice = fixture("emergency-ng-override-key.json")
++        assertRejected(Reason.UNKNOWN_KEY) { emergencyVerifier.verifyEmergency(notice, expect()) }
++        assertRejected(Reason.UNKNOWN_KEY) { verifier.verifyUpdateList(notice, expect()) }
++        assertRejected(Reason.WRONG_TYPE) { overrideVerifier.verifyOverride(notice, expect()) }
++        val override = fixture("override-ng-seq2.json")
++        assertRejected(Reason.UNKNOWN_KEY) { emergencyVerifier.verifyOverride(override, expect()) }
++        assertRejected(Reason.UNKNOWN_KEY) { verifier.verifyOverride(override, expect()) }
++    }
++
++    @Test
++    fun developmentOverrideKeyIsNotTrustedOnUserBuilds() {
++        val userVerifier = SignedListVerifier(TrustedKeys.overrideForBuild(debuggable = false))
++        assertRejected(Reason.UNKNOWN_KEY) {
++            userVerifier.verifyOverride(fixture("override-ng-seq2.json"), expect())
++        }
++    }
++
++    @Test
++    fun distrustedKeysSignNothingAnyMore() {
++        assertRejected(Reason.DISTRUSTED_KEY) {
++            emergencyVerifier.verifyEmergency(
++                fixture("emergency-ng-seq2.json"), expect(distrustedKeys = distrusted)
++            )
++        }
++        assertRejected(Reason.DISTRUSTED_KEY) {
++            verifier.verifyUpdateList(
++                fixture("stable-ng-seq6.json"), expect(distrustedKeys = distrusted)
++            )
++        }
++        // The keys that were not named go on as before; an ID that no key has changes nothing.
++        verifier.verifyUpdateList(
++            fixture("stable-ng-seq6-next-key.json"), expect(distrustedKeys = distrusted)
++        )
++        emergencyVerifier.verifyEmergency(
++            fixture("emergency-ng-seq2.json"), expect(distrustedKeys = setOf("no-such-key"))
++        )
++        assertRejected(Reason.REPLAYED) {
++            emergencyVerifier.verifyEmergency(
++                fixture("emergency-ng-seq2.json"),
++                expect(
++                    lastSeq = 3, lastKeyId = "test-emergency-2026a",
++                    distrustedKeys = setOf("no-such-key"),
++                ),
++            )
++        }
++    }
++
++    @Test
++    fun haltWithTheHighestSeqIsUndone() {
++        // Someone with the emergency key publishes a halt that nothing can follow.
++        val attack = fixture("emergency-ng-max-seq-halt.json")
++        val halt = emergencyVerifier.verifyEmergency(attack, expect())
++        assertEquals(Long.MAX_VALUE, halt.seq)
++        assertTrue(halt.content.halt)
++        val afterHalt = expect(
++            lastSeq = halt.seq, lastSha = halt.payloadSha256, lastKeyId = halt.keyId,
++        )
++        val next = fixture("emergency-ng-next-key-seq1.json")
++        assertRejected(Reason.REPLAYED) { emergencyVerifier.verifyEmergency(next, afterHalt) }
++
++        // The override document takes the trust from that key.
++        val override = overrideVerifier.verifyOverride(fixture("override-ng-seq2.json"), expect())
++        val afterOverride = afterHalt.copy(distrustedKeys = override.content.distrust)
++        assertRejected(Reason.DISTRUSTED_KEY) {
++            emergencyVerifier.verifyEmergency(attack, afterOverride)
++        }
++        // Its halt no longer counts, so the next key can publish, from 1 again.
++        val lifted = emergencyVerifier.verifyEmergency(next, afterOverride)
++        assertEquals("test-emergency-2026b", lifted.keyId)
++        assertEquals(1, lifted.seq)
++        assertEquals(EmergencyNotice(emptySet(), halt = false, message = null), lifted.content)
++
++        // From there on the usual rules hold again.
++        val afterLift = afterOverride.copy(
++            lastSeq = 2, lastPayloadSha256 = null, lastKeyId = lifted.keyId,
++        )
++        assertRejected(Reason.REPLAYED) { emergencyVerifier.verifyEmergency(next, afterLift) }
++    }
++
++    @Test
++    fun listWithTheHighestSeqIsUndone() {
++        val afterAttack = expect(lastSeq = Long.MAX_VALUE, lastKeyId = "test-meta-2026a")
++        val next = fixture("stable-ng-seq6-next-key.json")
++        assertRejected(Reason.REPLAYED) { verifier.verifyUpdateList(next, afterAttack) }
++        val list = verifier.verifyUpdateList(next, afterAttack.copy(distrustedKeys = distrusted))
++        assertEquals("test-meta-2026b", list.keyId)
++        // Only what the distrusted key signed is forgotten.
++        assertRejected(Reason.REPLAYED) {
++            verifier.verifyUpdateList(
++                next, afterAttack.copy(lastKeyId = "test-meta-2026b", distrustedKeys = distrusted)
++            )
++        }
++    }
++
++    @Test
++    fun overrideKeysCannotBeDistrusted() {
++        // An override document that names an override key is still followed by the next one...
++        val raw = fixture("override-ng-seq2.json")
++        val self = setOf("test-override-2026a")
++        overrideVerifier.verifyOverride(raw, expect(distrustedKeys = self))
++        // ...and still stands in the way of an older one.
++        assertRejected(Reason.REPLAYED) {
++            overrideVerifier.verifyOverride(
++                raw, expect(lastSeq = 3, lastKeyId = "test-override-2026a", distrustedKeys = self)
++            )
++        }
++    }
++
++    @Test
++    fun overrideUrl() {
++        assertEquals(
++            "https://example.org/v1/o1s_ng/override.json",
++            UpdateSources.overrideUrl("https://example.org/", "o1s_ng"),
++        )
++    }
++}
+diff --git a/app/src/test/resources/signedlist/emergency-ng-max-seq-halt.json b/app/src/test/resources/signedlist/emergency-ng-max-seq-halt.json
+new file mode 100644
+index 0000000..c2afb66
+--- /dev/null
++++ b/app/src/test/resources/signedlist/emergency-ng-max-seq-halt.json
+@@ -0,0 +1,6 @@
++{
++ "format": 1,
++ "key_id": "test-emergency-2026a",
++ "payload": "eyJmb3JtYXQiOjEsInR5cGUiOiJlbWVyZ2VuY3kiLCJpbWFnZSI6Im8xc19uZyIsInNlcSI6OTIyMzM3MjAzNjg1NDc3NTgwNywiaXNzdWVkX2F0IjoiMjAyNi0xMS0wOVQwNDo1MzoyMFoiLCJ3aXRoZHJhd24iOltdLCJoYWx0Ijp0cnVlfQ==",
++ "sig": "MEQCIHUuMeUlrOpGzHQpLbI6xXiMEi5VR8I5Cujxdjjl316qAiBuFfLLKP0vH/TGHBPZjLXzQVYhx4Y2TB0EH3Jtbuj7zw=="
++}
+diff --git a/app/src/test/resources/signedlist/emergency-ng-next-key-seq1.json b/app/src/test/resources/signedlist/emergency-ng-next-key-seq1.json
+new file mode 100644
+index 0000000..ea4e75d
+--- /dev/null
++++ b/app/src/test/resources/signedlist/emergency-ng-next-key-seq1.json
+@@ -0,0 +1,6 @@
++{
++ "format": 1,
++ "key_id": "test-emergency-2026b",
++ "payload": "eyJmb3JtYXQiOjEsInR5cGUiOiJlbWVyZ2VuY3kiLCJpbWFnZSI6Im8xc19uZyIsInNlcSI6MSwiaXNzdWVkX2F0IjoiMjAyNi0xMS0wOVQwNDo1MzoyMFoiLCJ3aXRoZHJhd24iOltdfQ==",
++ "sig": "MEYCIQDYavfvty1WP02lwlUaGm+XO3BEEqYCY+1mfJhit+WHmQIhAMRY8zCxVjg4oHbrtuEl3bmnFkrC8dcR99g3fqp//tP2"
++}
+diff --git a/app/src/test/resources/signedlist/emergency-ng-override-key.json b/app/src/test/resources/signedlist/emergency-ng-override-key.json
+new file mode 100644
+index 0000000..e883600
+--- /dev/null
++++ b/app/src/test/resources/signedlist/emergency-ng-override-key.json
+@@ -0,0 +1,6 @@
++{
++ "format": 1,
++ "key_id": "test-override-2026a",
++ "payload": "eyJmb3JtYXQiOjEsInR5cGUiOiJlbWVyZ2VuY3kiLCJpbWFnZSI6Im8xc19uZyIsInNlcSI6OSwiaXNzdWVkX2F0IjoiMjAyNi0xMS0wOVQwNDo1MzoyMFoiLCJ3aXRoZHJhd24iOltdLCJoYWx0Ijp0cnVlfQ==",
++ "sig": "MEQCICNl1Ql9aYbLzfH+x3Jp2w6GCJldm/dWqQc5WvcDbvA5AiAF21jCd4Hc9Zjex5t5DsLbm04+EFDOlEZ91++XpZzV2w=="
++}
+diff --git a/app/src/test/resources/signedlist/override-ng-emergency-key.json b/app/src/test/resources/signedlist/override-ng-emergency-key.json
+new file mode 100644
+index 0000000..1921e06
+--- /dev/null
++++ b/app/src/test/resources/signedlist/override-ng-emergency-key.json
+@@ -0,0 +1,6 @@
++{
++ "format": 1,
++ "key_id": "test-emergency-2026a",
++ "payload": "eyJmb3JtYXQiOjEsInR5cGUiOiJvdmVycmlkZSIsImltYWdlIjoibzFzX25nIiwic2VxIjo5LCJpc3N1ZWRfYXQiOiIyMDI2LTExLTA5VDA0OjUzOjIwWiIsImRpc3RydXN0IjpbInRlc3QtbWV0YS0yMDI2YSJdfQ==",
++ "sig": "MEQCIHYkH89R/9WlHJuSQ0ArnxAvFh0FKDkdof6gvcU8oZsMAiApvd+id5lhPvsrHcRsSM2a7sdxDjGdh98c5s3cqgC+hw=="
++}
+diff --git a/app/src/test/resources/signedlist/override-ng-forged-key-id.json b/app/src/test/resources/signedlist/override-ng-forged-key-id.json
+new file mode 100644
+index 0000000..708f77b
+--- /dev/null
++++ b/app/src/test/resources/signedlist/override-ng-forged-key-id.json
+@@ -0,0 +1,6 @@
++{
++ "format": 1,
++ "key_id": "test-override-2026a",
++ "payload": "eyJmb3JtYXQiOjEsInR5cGUiOiJvdmVycmlkZSIsImltYWdlIjoibzFzX25nIiwic2VxIjo5LCJpc3N1ZWRfYXQiOiIyMDI2LTExLTA5VDA0OjUzOjIwWiIsImRpc3RydXN0IjpbInRlc3QtbWV0YS0yMDI2YSJdfQ==",
++ "sig": "MEUCIGOd+/xIl/nAtk956mJLo88kiSKQqmwcIyFPSVT5/fd1AiEAp3Ag+AC04QwIQuK2t9/xvnq8ecM9Z532IF26qLjmJpE="
++}
+diff --git a/app/src/test/resources/signedlist/override-ng-metadata-key.json b/app/src/test/resources/signedlist/override-ng-metadata-key.json
+new file mode 100644
+index 0000000..b59ddab
+--- /dev/null
++++ b/app/src/test/resources/signedlist/override-ng-metadata-key.json
+@@ -0,0 +1,6 @@
++{
++ "format": 1,
++ "key_id": "test-meta-2026a",
++ "payload": "eyJmb3JtYXQiOjEsInR5cGUiOiJvdmVycmlkZSIsImltYWdlIjoibzFzX25nIiwic2VxIjo5LCJpc3N1ZWRfYXQiOiIyMDI2LTExLTA5VDA0OjUzOjIwWiIsImRpc3RydXN0IjpbInRlc3QtZW1lcmdlbmN5LTIwMjZhIl19",
++ "sig": "MEUCIFbjn362t5gQafjCy5OdzfFolarUFZLLsXVWlSBrIYc+AiEA87HfLX+Cybyype6/S/9WAJ7LWq++qczgpAGKg6fi+MQ="
++}
+diff --git a/app/src/test/resources/signedlist/override-ng-seq2.json b/app/src/test/resources/signedlist/override-ng-seq2.json
+new file mode 100644
+index 0000000..0ce1bc8
+--- /dev/null
++++ b/app/src/test/resources/signedlist/override-ng-seq2.json
+@@ -0,0 +1,6 @@
++{
++ "format": 1,
++ "key_id": "test-override-2026a",
++ "payload": "eyJmb3JtYXQiOjEsInR5cGUiOiJvdmVycmlkZSIsImltYWdlIjoibzFzX25nIiwic2VxIjoyLCJpc3N1ZWRfYXQiOiIyMDI2LTExLTA5VDA0OjUzOjIwWiIsImRpc3RydXN0IjpbInRlc3QtZW1lcmdlbmN5LTIwMjZhIiwidGVzdC1tZXRhLTIwMjZhIiwibm8tc3VjaC1rZXkiXX0=",
++ "sig": "MEUCIQC1W07B4bfz2vmoDvZB2oL2vBYiLVqOMZ7T/lsCPLjlzgIgYkxEKJT3U0W4+5gOaysHiSq/70z/WDJ/PUi/J+WhpqU="
++}
+-- 
+2.98.0
+

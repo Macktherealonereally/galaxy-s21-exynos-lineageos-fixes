@@ -1,0 +1,33 @@
+From 3e806a7a5444e1adaf352b9f7c2c509e3e6f98a4 Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Sat, 14 Nov 2026 08:31:17 +0100
+Subject: [PATCH 17/29] Updater: Add the release override key
+
+override-2026a, the offline key that can take the trust from a leaked
+metadata or emergency key. Its private half exists only in an
+encrypted offline backup.
+
+Change-Id: I7fee2debd652e814bc5d20bfa60e3ebd02ea9c0b
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../main/java/org/lineageos/updater/signedlist/TrustedKeys.kt | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt b/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt
+index 0e0c6d7..a8742df 100644
+--- a/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt
++++ b/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt
+@@ -94,6 +94,10 @@ object TrustedKeys {
+      */
+     val overrideRelease: List<TrustedKey> = listOf(
+         // BEGIN OVERRIDE RELEASE KEYS
++        TrustedKey(
++            "override-2026a",
++            "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEqUqNnJQWmI4n+5B19pGfvoZP4XelDZevFWmlKEmyRpzYrLCKfSCM4Uzxl6N+Qfbt+J+s1DIbBmVhuzyaqbtDqw==",
++        ),
+         // END OVERRIDE RELEASE KEYS
+     )
+ 
+-- 
+2.98.0
+

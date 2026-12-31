@@ -1,0 +1,81 @@
+From 7d13cae616eead0308acb0e6c27c8e639955b471 Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Thu, 19 Nov 2026 11:50:00 +0100
+Subject: [PATCH 25/29] Updater: Ignore status broadcasts of an update that is
+ gone
+
+Cancelling a download deletes its stored entry and then sends a status
+broadcast. The screen can refresh from the database first and drop the
+update from the controller, so the broadcast finds no update and the app
+crashed on a null update. Seen on a phone: Cancel on a download that
+had failed, then OK.
+
+The screen now ignores a status broadcast for an update that is gone.
+The service takes the notification of such an update down as it does
+for a deleted one, and skips progress broadcasts for it.
+
+Change-Id: Ic4f597cabe833366be0e77c79bd419dd6e5a1ee7
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../lineageos/updater/UpdatesActivity.java    |  4 ++++
+ .../updater/controller/UpdaterService.java    | 19 ++++++++++++++++++-
+ 2 files changed, 22 insertions(+), 1 deletion(-)
+
+diff --git a/app/src/main/java/org/lineageos/updater/UpdatesActivity.java b/app/src/main/java/org/lineageos/updater/UpdatesActivity.java
+index 4dd103a..e42f349 100644
+--- a/app/src/main/java/org/lineageos/updater/UpdatesActivity.java
++++ b/app/src/main/java/org/lineageos/updater/UpdatesActivity.java
+@@ -212,6 +212,10 @@ public class UpdatesActivity extends UpdatesScaffoldActivity implements UpdateIm
+         }
+ 
+         Update update = mUpdaterService.getUpdaterController().getUpdate(downloadId);
++        if (update == null) {
++            // Removed before this broadcast arrived (e.g. a cancelled download).
++            return;
++        }
+         switch (update.getStatus()) {
+             case PAUSED_ERROR:
+                 showToast(R.string.snack_download_failed, Toast.LENGTH_LONG);
+diff --git a/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java b/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java
+index 8e092b5..980380c 100644
+--- a/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java
++++ b/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java
+@@ -101,7 +101,18 @@ public class UpdaterService extends Service {
+                 String downloadId = intent.getStringExtra(UpdaterController.EXTRA_DOWNLOAD_ID);
+                 if (UpdaterController.ACTION_UPDATE_STATUS.equals(intent.getAction())) {
+                     Update update = mUpdaterController.getUpdate(downloadId);
+-                    if (update != null && update.getStatus() == UpdateStatus.DELETED
++                    if (update == null) {
++                        // Removed before this broadcast arrived (e.g. a cancelled
++                        // download): take its notification down as for DELETED.
++                        if (!isNotificationOfOtherUpdate(downloadId)) {
++                            stopForeground(STOP_FOREGROUND_DETACH);
++                            mNotificationBuilder.setOngoing(false);
++                            mNotificationManager.cancel(NOTIFICATION_ID);
++                        }
++                        tryStopSelf();
++                        return;
++                    }
++                    if (update.getStatus() == UpdateStatus.DELETED
+                             && isNotificationOfOtherUpdate(downloadId)) {
+                         // Deleted or no longer offered: leave the notification of the
+                         // other update alone, its download may still be running.
+@@ -115,9 +126,15 @@ public class UpdaterService extends Service {
+                     handleUpdateStatusChange(update);
+                 } else if (UpdaterController.ACTION_DOWNLOAD_PROGRESS.equals(intent.getAction())) {
+                     Update update = mUpdaterController.getUpdate(downloadId);
++                    if (update == null) {
++                        return;
++                    }
+                     handleDownloadProgressChange(update);
+                 } else if (UpdaterController.ACTION_INSTALL_PROGRESS.equals(intent.getAction())) {
+                     Update update = mUpdaterController.getUpdate(downloadId);
++                    if (update == null) {
++                        return;
++                    }
+                     setNotificationTitle(update);
+                     handleInstallProgress(update);
+                 } else if (UpdaterController.ACTION_UPDATE_REMOVED.equals(intent.getAction())) {
+-- 
+2.98.0
+

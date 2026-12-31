@@ -1,0 +1,642 @@
+From b42c0ff57ac208f63dd089681dc6d7d869226dfb Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Fri, 13 Nov 2026 11:54:23 +0100
+Subject: [PATCH 12/29] Updater: Only work on builds signed with the release
+ key
+
+The update lists and downloads are meant for the builds this project
+signs. Read the OTA trust store (otacerts.zip) and only turn the
+updater on when it holds one of the release certificates baked into
+TrustedKeys (the AOSP test key counts on debuggable builds). A
+missing, unreadable or empty store keeps it off.
+
+When it is off, no update check runs and none is scheduled, and
+downloads and installs are refused. The main screen says why, and a
+notification says it once.
+
+Host tests cover the check with the real release trust store and
+fail when the list of release certificates is empty, or when the
+release certificate and the list keys are not changed together.
+
+Change-Id: I07c99e30ed8195e1cb29d5cb5ed821496c8076c8
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ README.md                                     |  23 +++++
+ app/Android.bp                                |   4 +-
+ .../lineageos/updater/UpdaterReceiver.java    |   7 ++
+ .../updater/UpdatesScaffoldActivity.kt        |  27 ++++-
+ .../updater/controller/UpdaterController.java |   7 +-
+ .../updater/controller/UpdaterService.java    |   5 +
+ .../updater/data/UpdatesRepository.kt         |   6 +-
+ .../updater/deviceinfo/DeviceInfoUtils.kt     |  10 ++
+ .../org/lineageos/updater/misc/Constants.kt   |   1 +
+ .../notifications/NotificationHelper.kt       |  27 +++++
+ .../updater/signedlist/TrustedKeys.kt         |  46 +++++++++
+ .../updatescheck/UpdatesCheckWorker.kt        |   5 +
+ app/src/main/res/values/strings.xml           |   4 +
+ .../updater/signedlist/ReleaseKeyLockTest.kt  |  93 ++++++++++++++++++
+ app/src/test/resources/otacerts/empty.zip     | Bin 0 -> 22 bytes
+ .../test/resources/otacerts/not-a-cert.zip    | Bin 0 -> 136 bytes
+ app/src/test/resources/otacerts/other.zip     | Bin 0 -> 1807 bytes
+ app/src/test/resources/otacerts/release.zip   | Bin 0 -> 1577 bytes
+ app/src/test/resources/otacerts/testkey.zip   | Bin 0 -> 1805 bytes
+ 19 files changed, 259 insertions(+), 6 deletions(-)
+ create mode 100644 app/src/test/java/org/lineageos/updater/signedlist/ReleaseKeyLockTest.kt
+ create mode 100644 app/src/test/resources/otacerts/empty.zip
+ create mode 100644 app/src/test/resources/otacerts/not-a-cert.zip
+ create mode 100644 app/src/test/resources/otacerts/other.zip
+ create mode 100644 app/src/test/resources/otacerts/release.zip
+ create mode 100644 app/src/test/resources/otacerts/testkey.zip
+
+diff --git a/README.md b/README.md
+index 6b7275b..f55b14a 100644
+--- a/README.md
++++ b/README.md
+@@ -94,6 +94,29 @@ neither stops the update check.
+ Host tests: `atest UpdaterSignedListTests`.
+ 
+ 
++Building your own
++-----------------
++The app only works on a build whose OTA trust store
++(`/system/etc/security/otacerts.zip`) holds a certificate listed in
++`TrustedKeys.releaseCerts` (SHA-256 of the DER certificate; on debuggable
++builds the AOSP test key counts too). On any other build it sends no request,
++schedules no background check and refuses to download or install, and it says
++so on the main screen and once in a notification. A ROM that someone else
++builds from this source therefore never fetches this project's builds.
++
++To run your own update channel, replace in `signedlist/TrustedKeys.kt`:
++ - the list keys, `release` (and `emergencyRelease` for notices), with your
++   own public keys,
++ - `releaseCerts` with the fingerprint of your release certificate
++   (`openssl x509 -in releasekey.x509.pem -noout -fingerprint -sha256`,
++   lowercase, without colons),
++
++and the list, tester and download addresses in `signedlist/UpdateSources.kt`.
++Otherwise the updater stays off. The host tests fail if `releaseCerts` is
++empty, or if the release certificate was replaced but the project's list keys
++were kept (or the other way round).
++
++
+ Build with Android Studio
+ -------------------------
+ Updater needs access to the system API, therefore it can't be built only using
+diff --git a/app/Android.bp b/app/Android.bp
+index 78f1929..8851617 100644
+--- a/app/Android.bp
++++ b/app/Android.bp
+@@ -101,8 +101,8 @@ prebuilt_etc {
+     filename_from_src: true,
+ }
+ 
+-// Host tests for the signed document verifier and the download client:
+-// atest UpdaterSignedListTests
++// Host tests for the signed document verifier, the release key check and the
++// download client: atest UpdaterSignedListTests
+ java_test_host {
+     name: "UpdaterSignedListTests",
+     srcs: [
+diff --git a/app/src/main/java/org/lineageos/updater/UpdaterReceiver.java b/app/src/main/java/org/lineageos/updater/UpdaterReceiver.java
+index d143b02..1bf8ad8 100644
+--- a/app/src/main/java/org/lineageos/updater/UpdaterReceiver.java
++++ b/app/src/main/java/org/lineageos/updater/UpdaterReceiver.java
+@@ -54,6 +54,13 @@ public class UpdaterReceiver extends BroadcastReceiver {
+                 context.startService(cleanupIntent);
+             }
+ 
++            if (DeviceInfoUtils.isUpdaterLocked()
++                    && !pref.getBoolean(Constants.PREF_LOCKED_NOTIFIED, false)) {
++                pref.edit().putBoolean(Constants.PREF_LOCKED_NOTIFIED, true).apply();
++                ((UpdaterApplication) context.getApplicationContext()).getNotificationHelper()
++                        .showUpdaterLockedNotification();
++            }
++
+             if (!pref.getBoolean(Constants.PREF_INSTALL_NOTIFIED, false)
+                     && !isUpdateSuccessful(context)) {
+                 pref.edit().putBoolean(Constants.PREF_INSTALL_NOTIFIED, true).apply();
+diff --git a/app/src/main/java/org/lineageos/updater/UpdatesScaffoldActivity.kt b/app/src/main/java/org/lineageos/updater/UpdatesScaffoldActivity.kt
+index a8c4d5d..63d092f 100644
+--- a/app/src/main/java/org/lineageos/updater/UpdatesScaffoldActivity.kt
++++ b/app/src/main/java/org/lineageos/updater/UpdatesScaffoldActivity.kt
+@@ -54,6 +54,7 @@ import org.lineageos.updater.controller.UpdaterController
+ import org.lineageos.updater.data.Update
+ import org.lineageos.updater.data.UpdateStatus
+ import org.lineageos.updater.deviceinfo.DeviceInfoBanner
++import org.lineageos.updater.deviceinfo.DeviceInfoUtils
+ import org.lineageos.updater.preferences.PreferencesActivity
+ import org.lineageos.updater.signedlist.Channel
+ import org.lineageos.updater.updates.UpdateList
+@@ -262,7 +263,7 @@ private fun UpdatesInformationPane(
+     modifier: Modifier = Modifier,
+ ) {
+     Column(modifier = modifier) {
+-        EmergencyCard()
++        if (DeviceInfoUtils.isUpdaterLocked) UpdaterLockedCard() else EmergencyCard()
+         DeviceInfoBanner()
+     }
+ }
+@@ -298,6 +299,30 @@ private fun EmergencyCard(modifier: Modifier = Modifier) {
+     }
+ }
+ 
++/** Says why this build gets no updates (see [DeviceInfoUtils.isUpdaterLocked]). */
++@Composable
++private fun UpdaterLockedCard(modifier: Modifier = Modifier) {
++    Column(
++        modifier = modifier
++            .fillMaxWidth()
++            .padding(SettingsDimension.itemPadding)
++            .clip(CornerExtraLarge1)
++            .background(MaterialTheme.colorScheme.errorContainer)
++            .padding(SettingsDimension.itemPadding),
++    ) {
++        Text(
++            text = stringResource(R.string.updater_locked_title),
++            color = MaterialTheme.colorScheme.onErrorContainer,
++            style = MaterialTheme.typography.titleMedium,
++        )
++        Text(
++            text = stringResource(R.string.updater_locked_message),
++            color = MaterialTheme.colorScheme.onErrorContainer,
++            style = MaterialTheme.typography.bodyMedium,
++        )
++    }
++}
++
+ @Composable
+ private fun UpdatesActionPane(
+     model: UpdatesCheckModel,
+diff --git a/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java b/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
+index bd64a9b..b7ebfc9 100644
+--- a/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
++++ b/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
+@@ -18,6 +18,7 @@ import org.lineageos.updater.data.UpdateStatus;
+ import org.lineageos.updater.data.UserPreferencesRepository;
+ import org.lineageos.updater.data.source.local.UpdatesLocalDataSource;
+ import org.lineageos.updater.data.source.local.UpdatesDatabase;
++import org.lineageos.updater.deviceinfo.DeviceInfoUtils;
+ import org.lineageos.updater.download.DownloadClient;
+ import org.lineageos.updater.misc.Utils;
+ import org.lineageos.updater.signedlist.DownloadChecks;
+@@ -402,8 +403,12 @@ public class UpdaterController {
+         return true;
+     }
+ 
+-    /** Whether the signed documents still allow this update to be downloaded. */
++    /** Whether this build and the signed documents still allow this update to be downloaded. */
+     private boolean mayDownload(String downloadId) {
++        if (DeviceInfoUtils.isUpdaterLocked()) {
++            Log.e(TAG, "The updater is off on this build, not downloading " + downloadId);
++            return false;
++        }
+         if (mAppStateRepository.isSignedListExpiredBlocking()) {
+             Log.e(TAG, "The update list has expired, not downloading " + downloadId);
+             return false;
+diff --git a/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java b/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java
+index 9990040..aa49b3f 100644
+--- a/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java
++++ b/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java
+@@ -28,6 +28,7 @@ import org.lineageos.updater.UpdatesActivity;
+ import org.lineageos.updater.data.Update;
+ import org.lineageos.updater.data.UpdateStatus;
+ import org.lineageos.updater.data.UserPreferencesRepository;
++import org.lineageos.updater.deviceinfo.DeviceInfoUtils;
+ import org.lineageos.updater.misc.Utils;
+ import org.lineageos.updater.notifications.NotificationHelper;
+ import org.lineageos.updater.signedlist.EmergencyNotice;
+@@ -193,6 +194,10 @@ public class UpdaterService extends Service {
+                 Log.e(TAG, "Update not found: " + downloadId);
+                 return START_NOT_STICKY;
+             }
++            if (DeviceInfoUtils.isUpdaterLocked()) {
++                Log.e(TAG, "The updater is off on this build, not installing " + downloadId);
++                return START_NOT_STICKY;
++            }
+             if (!InstallUtils.canInstall(update)) {
+                 Log.e(TAG, "Update blocked: " + downloadId);
+                 return START_NOT_STICKY;
+diff --git a/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt b/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
+index fcc451e..aee2fc7 100644
+--- a/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
++++ b/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
+@@ -88,12 +88,14 @@ class UpdatesRepository(
+      * actually changes. The emergency notice is refreshed on the way.
+      *
+      * @param notify post a notification if a new update is found (for background checks).
+-     * @return the timestamp of the fetch, or null if skipped: no network, or the channel
+-     *   or tester ID changed while the check ran (its result is then dropped).
++     * @return the timestamp of the fetch, or null if skipped: the updater is locked
++     *   ([DeviceInfoUtils.isUpdaterLocked]), no network, or the channel or tester ID
++     *   changed while the check ran (its result is then dropped).
+      * @throws IOException on network or HTTP errors.
+      * @throws UpdateCheckException if the update list can't be used (unsigned, expired...).
+      */
+     suspend fun fetchUpdates(notify: Boolean = false): Long? {
++        if (DeviceInfoUtils.isUpdaterLocked) return null
+         if (!networkMonitor.currentNetworkState.isOnline) return null
+         val source = source()
+ 
+diff --git a/app/src/main/java/org/lineageos/updater/deviceinfo/DeviceInfoUtils.kt b/app/src/main/java/org/lineageos/updater/deviceinfo/DeviceInfoUtils.kt
+index b3e355d..57a1656 100644
+--- a/app/src/main/java/org/lineageos/updater/deviceinfo/DeviceInfoUtils.kt
++++ b/app/src/main/java/org/lineageos/updater/deviceinfo/DeviceInfoUtils.kt
+@@ -7,7 +7,9 @@ package org.lineageos.updater.deviceinfo
+ 
+ import android.os.Build
+ import android.os.SystemProperties
++import org.lineageos.updater.signedlist.TrustedKeys
+ import org.lineageos.updater.signedlist.UpdateSources
++import java.io.File
+ import com.android.settingslib.DeviceInfoUtils as SettingsLibDeviceInfoUtils
+ 
+ object DeviceInfoUtils : SettingsLibDeviceInfoUtils() {
+@@ -65,6 +67,14 @@ object DeviceInfoUtils : SettingsLibDeviceInfoUtils() {
+     @JvmStatic
+     val isDebuggable: Boolean = SystemProperties.getBoolean(PROP_DEBUGGABLE, false)
+ 
++    /**
++     * True when this build's OTA trust store holds none of the project's
++     * release certificates: someone else made it, so the updater stays off.
++     */
++    @JvmStatic
++    val isUpdaterLocked: Boolean =
++        !TrustedKeys.trustsOtaCerts(File(TrustedKeys.OTA_CERTS), isDebuggable)
++
+     // Mutable at runtime
+     @JvmStatic
+     val isDowngradingAllowed: Boolean
+diff --git a/app/src/main/java/org/lineageos/updater/misc/Constants.kt b/app/src/main/java/org/lineageos/updater/misc/Constants.kt
+index eaafecb..2d892d8 100644
+--- a/app/src/main/java/org/lineageos/updater/misc/Constants.kt
++++ b/app/src/main/java/org/lineageos/updater/misc/Constants.kt
+@@ -16,6 +16,7 @@ object Constants {
+     const val PREF_INSTALL_OLD_TIMESTAMP = "install_old_timestamp"
+     const val PREF_INSTALL_PACKAGE_PATH = "install_package_path"
+     const val PREF_LAST_UPDATE_CHECK = "last_update_check"
++    const val PREF_LOCKED_NOTIFIED = "locked_notified"
+     const val PREF_NEEDS_REBOOT_ID = "needs_reboot_id"
+ 
+     /**
+diff --git a/app/src/main/java/org/lineageos/updater/notifications/NotificationHelper.kt b/app/src/main/java/org/lineageos/updater/notifications/NotificationHelper.kt
+index df77244..8da3b0e 100644
+--- a/app/src/main/java/org/lineageos/updater/notifications/NotificationHelper.kt
++++ b/app/src/main/java/org/lineageos/updater/notifications/NotificationHelper.kt
+@@ -130,6 +130,33 @@ class NotificationHelper(context: Context) {
+         notificationManager.notify(ID_INSTALL_ERROR, notification)
+     }
+ 
++    /**
++     * Tells the user that this build gets no updates from the app
++     * (see [DeviceInfoUtils.isUpdaterLocked]).
++     */
++    fun showUpdaterLockedNotification() {
++        val intent = PendingIntent.getActivity(
++            appContext, 0,
++            Intent(appContext, UpdatesActivity::class.java).apply {
++                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
++            },
++            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
++        )
++        val message = appContext.getString(R.string.updater_locked_message)
++        // The new updates channel: this is the answer to "will I get updates?".
++        val notification = Notification.Builder(appContext, CHANNEL_NEW_UPDATES)
++            .setAutoCancel(true)
++            .setCategory(Notification.CATEGORY_SYSTEM)
++            .setVisibility(Notification.VISIBILITY_PUBLIC)
++            .setContentIntent(intent)
++            .setSmallIcon(R.drawable.ic_notification)
++            .setContentTitle(appContext.getString(R.string.updater_locked_title))
++            .setContentText(message)
++            .setStyle(Notification.BigTextStyle().bigText(message))
++            .build()
++        notificationManager.notify(ID_NEW_UPDATES, notification)
++    }
++
+     companion object {
+         const val CHANNEL_EXPORT = "export_notification_channel"
+         private const val CHANNEL_INSTALL_ERROR = "install_error_notification_channel"
+diff --git a/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt b/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt
+index 0ee9f50..0b3232c 100644
+--- a/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt
++++ b/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt
+@@ -5,6 +5,10 @@
+ 
+ package org.lineageos.updater.signedlist
+ 
++import java.io.File
++import java.security.cert.CertificateFactory
++import java.util.zip.ZipFile
++
+ /**
+  * A public key that may sign update lists, or emergency notices.
+  *
+@@ -77,6 +81,48 @@ object TrustedKeys {
+         // END EMERGENCY DEVELOPMENT KEYS
+     )
+ 
++    /**
++     * SHA-256 fingerprints (of the DER encoding, lowercase hex) of the
++     * certificates this project signs its builds with. The updater only works
++     * on a build whose OTA trust store holds one of them, so a build that
++     * someone else made from this source with their own keys never fetches or
++     * installs this project's builds. Keep the current and the next
++     * certificate when the release key is rotated.
++     */
++    val releaseCerts: List<String> = listOf(
++        // BEGIN RELEASE CERTS
++        "597d7d84443f08d14e6ff65fbafaca285d6d5b505f01a9c76736ac1e257cf4a9", // CN=S21 LineageOS Port
++        // END RELEASE CERTS
++    )
++
++    /** The AOSP test key's certificate, only trusted on debuggable builds. */
++    val developmentCerts: List<String> = listOf(
++        "a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc",
++    )
++
++    /** Where Android keeps the certificates that OTA packages are checked against. */
++    const val OTA_CERTS = "/system/etc/security/otacerts.zip"
++
++    /**
++     * Whether [otacerts] holds one of the trusted certificates. A missing,
++     * unreadable or empty file counts as no match, and so does an entry that
++     * is not a certificate (the check stops there).
++     */
++    fun trustsOtaCerts(otacerts: File, debuggable: Boolean): Boolean {
++        val trusted = if (debuggable) releaseCerts + developmentCerts else releaseCerts
++        return try {
++            ZipFile(otacerts).use { zip ->
++                val factory = CertificateFactory.getInstance("X.509")
++                zip.entries().asSequence().any { entry ->
++                    val cert = zip.getInputStream(entry).use { factory.generateCertificate(it) }
++                    SignedListVerifier.sha256Hex(cert.encoded) in trusted
++                }
++            }
++        } catch (e: Exception) {
++            false
++        }
++    }
++
+     /**
+      * The lowest list sequence number this build accepts, so a factory reset
+      * (which forgets the last seen sequence) cannot be used to replay an old list.
+diff --git a/app/src/main/java/org/lineageos/updater/updatescheck/UpdatesCheckWorker.kt b/app/src/main/java/org/lineageos/updater/updatescheck/UpdatesCheckWorker.kt
+index 199d7a5..5ccfd3e 100644
+--- a/app/src/main/java/org/lineageos/updater/updatescheck/UpdatesCheckWorker.kt
++++ b/app/src/main/java/org/lineageos/updater/updatescheck/UpdatesCheckWorker.kt
+@@ -24,6 +24,7 @@ import kotlinx.coroutines.launch
+ import org.lineageos.updater.UpdaterApplication
+ import org.lineageos.updater.data.CheckInterval
+ import org.lineageos.updater.data.source.network.UpdateCheckException
++import org.lineageos.updater.deviceinfo.DeviceInfoUtils
+ import kotlin.time.Duration.Companion.hours
+ import kotlin.time.toJavaDuration
+ 
+@@ -114,6 +115,10 @@ class UpdatesCheckWorker(
+             interval: CheckInterval,
+             policy: ExistingPeriodicWorkPolicy,
+         ) {
++            if (DeviceInfoUtils.isUpdaterLocked) {
++                cancelPeriodicCheck(context)
++                return
++            }
+             val request =
+                 PeriodicWorkRequestBuilder<UpdatesCheckWorker>(interval.duration.toJavaDuration())
+                     .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 1.hours.toJavaDuration())
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index ed03b37..6709c71 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -221,4 +221,8 @@
+     <string name="local_update_import_success_message">Build date: <xliff:g id="build_date" example="Apr 27">%1$s</xliff:g>\n\nTap the imported update to view available actions.</string>
+     <string name="local_update_import_failure">Failed to import local update</string>
+     <string name="local_update_name">Local update</string>
++
++    <!-- Shown when this build's OTA certificates are not the project's own -->
++    <string name="updater_locked_title">Updates are off</string>
++    <string name="updater_locked_message">This build was not made by the project that runs this update channel, so this app doesn\'t check for, download or install updates.</string>
+ </resources>
+diff --git a/app/src/test/java/org/lineageos/updater/signedlist/ReleaseKeyLockTest.kt b/app/src/test/java/org/lineageos/updater/signedlist/ReleaseKeyLockTest.kt
+new file mode 100644
+index 0000000..f410446
+--- /dev/null
++++ b/app/src/test/java/org/lineageos/updater/signedlist/ReleaseKeyLockTest.kt
+@@ -0,0 +1,93 @@
++/*
++ * SPDX-FileCopyrightText: The LineageOS Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package org.lineageos.updater.signedlist
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Rule
++import org.junit.Test
++import org.junit.rules.TemporaryFolder
++import java.io.File
++
++/**
++ * Host tests for [TrustedKeys.trustsOtaCerts], which keeps the updater off on
++ * builds that are not signed with this project's release key. `release.zip` is
++ * the OTA trust store of the project's release builds, `testkey.zip` holds the
++ * AOSP test key and `other.zip` the AOSP platform certificate.
++ */
++class ReleaseKeyLockTest {
++
++    @get:Rule
++    val tmp = TemporaryFolder()
++
++    private fun store(name: String): File {
++        val bytes = javaClass.getResourceAsStream("/otacerts/$name")!!.use { it.readBytes() }
++        return tmp.newFile(name).apply { writeBytes(bytes) }
++    }
++
++    @Test
++    fun releaseCertUnlocks() {
++        val release = store("release.zip")
++        assertTrue(TrustedKeys.trustsOtaCerts(release, debuggable = false))
++        assertTrue(TrustedKeys.trustsOtaCerts(release, debuggable = true))
++    }
++
++    @Test
++    fun otherCertLocks() {
++        val other = store("other.zip")
++        assertFalse(TrustedKeys.trustsOtaCerts(other, debuggable = false))
++        assertFalse(TrustedKeys.trustsOtaCerts(other, debuggable = true))
++    }
++
++    @Test
++    fun testKeyOnlyUnlocksDebuggableBuilds() {
++        val testKey = store("testkey.zip")
++        assertTrue(TrustedKeys.trustsOtaCerts(testKey, debuggable = true))
++        assertFalse(TrustedKeys.trustsOtaCerts(testKey, debuggable = false))
++    }
++
++    @Test
++    fun emptyOrUnreadableStoreLocks() {
++        assertFalse(TrustedKeys.trustsOtaCerts(store("empty.zip"), debuggable = true))
++        assertFalse(TrustedKeys.trustsOtaCerts(store("not-a-cert.zip"), debuggable = true))
++        assertFalse(TrustedKeys.trustsOtaCerts(File(tmp.root, "missing.zip"), debuggable = true))
++        val notAZip = tmp.newFile("not-a-zip.zip").apply { writeText("not a zip") }
++        assertFalse(TrustedKeys.trustsOtaCerts(notAZip, debuggable = true))
++    }
++
++    @Test
++    fun releaseBuildsTrustAReleaseCert() {
++        assertTrue(
++            "TrustedKeys.releaseCerts is empty: the updater would be off on every release build",
++            TrustedKeys.releaseCerts.isNotEmpty(),
++        )
++        TrustedKeys.releaseCerts.forEach {
++            assertTrue("Not a lowercase SHA-256 fingerprint: $it", it.matches(Regex("[0-9a-f]{64}")))
++        }
++        assertTrue(TrustedKeys.developmentCerts.none { it in TrustedKeys.releaseCerts })
++    }
++
++    /**
++     * A build from this source with another release certificate must not keep
++     * trusting this project's list keys, and the other way round (README,
++     * "Building your own"). Update the two values below when the project
++     * rotates its release certificate or its last list key.
++     */
++    @Test
++    fun releaseCertAndListKeysChangeTogether() {
++        val projectCert = "597d7d84443f08d14e6ff65fbafaca285d6d5b505f01a9c76736ac1e257cf4a9"
++        val projectListKeys = setOf(
++            "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE+QxnZSfM1mJR791FNgEFQdDGALQSy88fsAXgz89gEhe4YoMcCJ6D1gpCqQm6vidC8Nvo2SUXWDSKWjDoHOe9tA==",
++            "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEpY4sbpFfQnZL94H6LnIIfy2GVpn5QhCFkOBLASom8bCJC0yzchgUsBqWFuYqNPosp+OMyph+0hDF7slZCvxQuw==",
++        )
++        assertEquals(
++            "Change the release certificate and the trusted list keys together",
++            projectCert in TrustedKeys.releaseCerts,
++            TrustedKeys.release.any { it.spki in projectListKeys },
++        )
++    }
++}
+diff --git a/app/src/test/resources/otacerts/empty.zip b/app/src/test/resources/otacerts/empty.zip
+new file mode 100644
+index 0000000000000000000000000000000000000000..15cb0ecb3e219d1701294bfdf0fe3f5cb5d208e7
+GIT binary patch
+literal 22
+NcmWIWW@Tf*000g10H*)|
+
+literal 0
+HcmV?d00001
+
+diff --git a/app/src/test/resources/otacerts/not-a-cert.zip b/app/src/test/resources/otacerts/not-a-cert.zip
+new file mode 100644
+index 0000000000000000000000000000000000000000..9e2d83a073256b5d7dc51994d370d60e4fbf3250
+GIT binary patch
+literal 136
+zcmWIWW@Zs#fB;1+-^9L4LJSNHAk4+Uz)+N$n39{SS5i@umtUfgsF0jmRFavNnVeXX
+q$`#<v$RxsyTQ9^+28ISk5DQ^afHx}}NQ9Ark->t2fx!yIVE_Qn)E2-1
+
+literal 0
+HcmV?d00001
+
+diff --git a/app/src/test/resources/otacerts/other.zip b/app/src/test/resources/otacerts/other.zip
+new file mode 100644
+index 0000000000000000000000000000000000000000..c178183db6ce5f58aa7c151bef8dada430dd8c31
+GIT binary patch
+literal 1807
+zcmWIWW@Zs#fB;3SLenjey4e^QKv<B0fuSHLu_P_OC|9q-)WA}&AT?JP1e{#mJ^d7%
+zU4ueA-8`KgLtH_Ex?H}Vp00&1&d!de&gqWjo=%SGo?ebV{!!_kNr7R-`ewe42JX(m
+zh3>(gNyaXLu1-#lp^m<u?xDVc#pTX{kuF?efr0L><z8W-RjwhvPOk2bhM}&`PQKoO
+zMsCH4;ZbGDxuyk?A+F)RPJv)KrwU)ckZ?=Gq`aVv#Bh^zuCUykoRlipKwn1_uma}{
+zUys0W)9mD2%YrBuB=HLD;#`iX5}Cfvj>t~-atw+LiG&&G>Xea`8&sKOl#}g~>sOW(
+z;+V?iR&G%4@8W3S8xmUSn-y5@7vhxYR&G$`7vgB@>*5L*L-seax4FpiH?p_6z=1}h
+zzmdJo73JbeqQ9M;9fKXqT>>M$yz`?xxiZR<{TxB@8|dhgp6=@B2uc%y>CWltu1=0#
+z6(&wm-o-9q1|}YUW`$9yRh|XuPNja?>Ap!3o*u=)jzL^yInM6>g=Lu~VFr%5C6*OI
+zB}tW@&fbm{7KVPQmc_YVE~Vb-?&Z0~2E`#M!T#CVx#^j~fg#C`q1oDLjzs}n?&%Sp
+zDFKN|j>aYFzFtOwDSlqg>Hcm-MZtw0elC$wp{Yg2-r4CT&PkrG#gQqgu7#D6<%tEx
+z0paP6rKv@hT&CfMk!2-W`9>K@rujyWUU@F5`F`F>Y350(MkTKKu6gOHnTcst0X}ZQ
+z;TFXfMuyqOrp{TVepyw)S*3*~zFd|eeien4DHXX@r8yaf!6hzk0Tyol9!Wtdp{bq*
+z+U8~<l}QEu#->#{fw``RF2$jSksf76xtaO~h3RQY5yo6*nT~$WiAhc+UM3lV&e~q)
+zLGFQ>A%#WZ1@4X(VLtgjCgIs(h5-Q)7Vd$`$q}WM&dJV>f&N+PY31eVY1!pm9)XcA
+zVL=A|PEL`oZm#;-`91+Dc|Q3CmKBDT85SXV<t7&C8O7dFzMdXlPU(JO9>Kn@>B+9;
+z=}BgeAoX0hG~`FRCl+|RN8n1ruoTQiO4dbA!mt#~MM~C1PQtJh%!O3i;Lo~|=p|J-
+zsQgIbaxD*Z^L6xfa!j*;r*CNTc6EXzZzo5$<ebo?tSJ8s%PQk^%aWi1ZFi%RsB$+)
+z#{#YZ&&>3yh^mNGpJdA-i}I*6vl1iIOxMz|Vh@kVWPMj3%j7EK93MC5QfE&$UvmrR
+ztdd0cY(ICWP$TEO3L|H(66fOdU>|MIk`y;D?^JC!%XIS;*OKItu<$T#&(eVWh`<m}
+z-;~G@gQ#qiQj=U~FAwc3&)~44{9uEW#C+{wF0%}yigIJ$ic~WfM?Za+pd$S!x1uu7
+z>>N{Vv!uNI&@xA_<m9AWCx2h_D&w?rx15Z$058v=WJ~ivzep1wV=ga4^9X;}oWzpS
+z@DO*?z>Jif3NLqKAM-?iXGbH;lF0IO?-W0eN*~|+s_cNW#Qfs0&?@t^vVzPc!@^)c
+zLmw_rXY<4y-^8M<lyDROC{GuoLX%QM*T^iNZ2f|=sK}5U-^g;899I()3;p1X)TC@v
+zPrr~XpUjG4!(>}7aMj}K=Ym<?1b8zti7?}?yC8KM149ENh=oy;1$eWvfg~6i7#Zvt
+J7#Mbec>uDIF4h15
+
+literal 0
+HcmV?d00001
+
+diff --git a/app/src/test/resources/otacerts/release.zip b/app/src/test/resources/otacerts/release.zip
+new file mode 100644
+index 0000000000000000000000000000000000000000..b5b2dc2e214a0245a162d9be22fed0fa47aa283f
+GIT binary patch
+literal 1577
+zcmWIWW@Zs#fB;3Sh>eQ-idh*LKv;``fgvM5H&s73F*#d5F)yVkKQl!?JGHV{zbG{)
+zHL*A~JGD};!qmW0uOKy77X+MK-97yjoLz%LJl#B<9Yb6}g1TJ3o}Mm7A<oW@#qQ~j
+z<(^KC>7Jp^CSkb|29?_8rIn73!C{8J-hLjzd8MY|m7(P>fstO``B9!3WyyYyfv!GW
+zPJxc)sa38%zK+@Mj)tMGP8q(=A=%{>t}c%LPU(JOPLAomPKIHniAJVnDMltp;>lof
+zE|`RSm17h{L%y$Tj&G%Ju#<0MxM@ygcuG!)p>KMqyJcmHi>tq{V>#F&=kjv5z`U>m
+zt|a%s3WR1~JenQT-O3Fr{jwZQeX~L<{6l=p{X+Z_x!fHsDt%o-4SZcZD|}sCO?|5z
+z4SfysiS`y3Hh+=gEiP>SBHmlh&RmYcp6F5I<P_-WlAi7w;OOG)>=>BuoSyFL<mg+F
+zRHa>9k!_xt9bi~$;98nntRLlVz!gv#Vwh>{Z(!(~lo)F0>FJ*98J_566p|QO<dbP^
+zSnL^U6loq>T;k%FAMTQv>F8CNWN7XY7HAaWpI=}USjm;^>mQlpl@l3KVCb0`8d8~G
+z73$?;9+BhfrtRvcZINW=n^~S^o);dZZJrhtT4ru+o)lSH66KedR34QVo~q4dSea95
+zVxVoDos?~8ky?`N=M`jHm0IQ$<l-D09%yNtmh0hE78022nw(b{QW+Q-5RqH#RcaEL
+z8&wim<&~Dh<x}ZbY3LvBuI*fD;uunp;uG#%?Bebn;96zq6dIP|Y+>Z$6KQA?80hWc
+zsBd8w;^S6o9F|z-U6^E~@0;mf$>pDF5tg3h7Mh$L9uW}e;*@9VRvugtP@3<Z=IIyU
+zT9BOL=@n?{8J6MWXI7jYl3i%xWU24v5vXtGo@Z?C>&)d??&|26=ojMa=34F%80iug
+zWZ>`Q6zS^bRqPqzVQE%enp;wCT;k>voDx{-np&8hSC;PUWC2RfDW2tlkzBq`iH>*`
+zJ3<t@mb*IXmj}A}I{G>}rdhzFo(q;Op>glz=<Jdo;FKF|>{^na7v$uXlu?)(UX*W?
+znU!o5nrfVpl~(2M=Mqs;W|EehVxFbX<&v3GR+U^;5b2x~<Px0jnwFO7n;cLP=xl1}
+zVvv@V;%sPOWR`2;SyCEVp&cF-tnVFYl4YQ+U*Q|#Ze;0^%@tl8qMaI0;qO_J8R}}_
+zUXti#6z1!mn2}>yYF1?wnOc#Uo#veAmYh-=oR#jCY7kOhRT1b~=^GLj5}NAn9?F#)
+z;_vM3<rtJ{6dYt^SP|kG<y=}`<(X`fY@TUp5FSzz<z87}6zuI5mE}_y;1#OxQx#g4
+z8)j5mnN#HCYiY=37UmurmS^S^R$S(v6PDy3<dl)<lI|Pf>=NvfmTp<3pXFJk?dj%Q
+zoSk8km8!2DnQc&!QWY3zSrO(I73mSdmG5ks7nGT0;^|vyV(#dZ6&&G}WS*1enG)$*
+zmE@aV;F4ixS)Lne%LOh%UHx1zi`4*cMkWzv+=Vx!P-kFR(g<P^Uz7)Uv$BD7FfuSQ
+ML@+Qg>}Cb=0IX@}9RL6T
+
+literal 0
+HcmV?d00001
+
+diff --git a/app/src/test/resources/otacerts/testkey.zip b/app/src/test/resources/otacerts/testkey.zip
+new file mode 100644
+index 0000000000000000000000000000000000000000..add6ce16f43ffc14f7401d049c53bdf8727e2d80
+GIT binary patch
+literal 1805
+zcmWIWW@Zs#fB;3S5Y9h`yV)2RKv;l*fuSU|xFkEZQm?|)z*4UuHCGn|oLt>K{S=&C
+zgF-yrJe?gwTtR}mT)v*3u7xhn&W@(e>5k=|PLAoGUXEUVrA0m_9v0~yX}*pI?#{u5
+z?!lf(#x8-bPELWLj=rAmp}v8|<<5bTE?i-Of$py5USXkCt|7iouI`S8p{~wOzTSaG
+zZpDe=QDw=wrUj89uHn8;fnYhO3SYmFa7)9ayr7K4aFcYdu-u%Slq%OiUq=(L0_O~0
+zkHB!#?Bra_f+!ax@e1tXT#l#`nZC}B$WHch42leigc<1Sl#!GhRGDOylkJo1SC$mw
+zn9Ai=Zcy&;;#ldMm0j)|;#=kC5|!vyZcybH;%Mv}k_;C^_BXP(xybQ1vbVXwfkvXg
+zk-g0o<>E@Bznz^OgB{CV0wcY=^P@buGRl(u9KrGH=#rl9>gNbb6M^Z@>FKUcj(&+D
+z?tvkx73sy<#i_;~k)<wCM$Vzy0mX*JW);Sn`sInfT!sFb7KOfsMFz$hr3K}Mc}f0}
+z{-x#GQGQ{0`bHt9#)Y8)d1fw#K2bhd+4_Y(A*MM=6(+f<`R?Z0mA*b<CS2v|K`v$4
+z6_xHj8Sa+Bu3;Hvjwbn`W?tn*CMIbnX4+LI`rhT1`KcyVE?#B@0f7Y;0m;E-eu19p
+zhJntG$(39tp3V_&+NOn0A%0P&g^8i&&XrXb`N8Q0?n$1h1tF3CRjywCxyi;pnU>kE
+z#ZIM3p*|JiPFZRC>Hbbtj#Z&tL4F0r#>xIBUT*18!H(`#Ug3cuA?Et2xxU%?DF#_d
+zmf<OdVU9*lVZNE>mFcObCfO-rz7-y>iKa!yNtWitTveW?1*R66nFgMwCSIA&p#i2j
+zm1!a6uKIc2Q65owX}M-5Ciy;|5ou<=Dd9#%+Gar(&W?fpS?Ouz<>_hJ<y;<tkuG6D
+z2L4V?k*;p88BvaIk(OSS74AhD?(R;BK?d%L<zAKf<w3rl9$rrAeqkQLzOL!XuI1@T
+zW{x2BT(~skN4h5#c)Ca6O2V)d%tcDpMNY!76wF0R)<sUjuoTRNRNCOrx{>H5RXM2q
+zNa1oV4|MZ&^mTGfvw){>X!3S*3Ir!_Cr6LMvYh;?qEO!;C#NviNCUsZqM~xQq|Cgi
+zL@qD0<gol=Z-bCZ&rr8C{luztU$5{Y?QEa4WDjQ#uVPR4yqt0)^OU0WK*zGo95)}w
+z44?8mGo$<nv*NrYlSnQfXD9#SFyA0cw}?nDpQvyn?T}>8Z08`Kh;VoP{LC<qK=*w8
+zqVUr2Y_IfCLt_&^7gskgXD|0Gm!wP|=Ymu&?WmA&kCf!{#L^Hi%Yx9Pd<)kykD%;O
+z<K)OR_gtSupS1Km%k%*4f^bK3AGbiivWRl0JeNeX;(`L_<Yd<fE@MMa3nPn&s`Q8g
+zFB5<5To)fh{S>DZ?bK|GsDRJ_1JCr7%BWmZ-;l_FjIyvocV~~Ps*p<KV$W1Bx60h|
+zBCcYmq}+5Pf5%WiA6H+0v%K=${N&&iKO^Uy%%Zf4Lgy+kf1h9%SChcXU`r=Q4>Q+{
+zNV8D4WdB5016wX|)#B>sf?3@Jcr!AIFypSeAXORzLjxm-g<g>bc(byB#2FbF8SEGs
+I7<Phr0H5$HG5`Po
+
+literal 0
+HcmV?d00001
+
+-- 
+2.98.0
+

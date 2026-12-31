@@ -1,0 +1,1179 @@
+From dbf019b536df14d76bacce8ebe17a4d13f7478a8 Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Wed, 11 Nov 2026 16:12:48 +0100
+Subject: [PATCH 03/29] Updater: Add emergency notices
+
+Fetch <stable base>/v1/<image>/emergency.json, a signed document with
+the same envelope as an update list, signed with a separate set of
+emergency keys: a metadata key cannot sign a notice and an emergency
+key cannot sign a list. Both channels read it, without a tester ID.
+
+A build the notice withdraws is no longer offered, its download is
+deleted and it can't be installed; "halt" does that for every build.
+Its message is shown at the top of the app. A notice has no channel
+and no expiry: the newest one stays in force. A notice that fails a
+check is ignored, and so is a failure to fetch one; neither stops the
+update check.
+
+The verifier's header checks (format, type, image, sequence number,
+and for lists the channel and the validity window) are shared by both
+document types now. Add host tests for notices.
+
+Change-Id: If1e2c872da29822bbbe8e6c44882b515c93ee541
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ README.md                                     |  21 +++
+ app/Android.bp                                |   2 +-
+ .../lineageos/updater/UpdaterApplication.kt   |   1 +
+ .../updater/UpdatesScaffoldActivity.kt        |  44 ++++-
+ .../updater/controller/UpdaterService.java    |   7 +
+ .../updater/data/AppStateRepository.kt        |  50 +++++-
+ .../updater/data/UpdatesRepository.kt         |  21 ++-
+ .../network/UpdatesNetworkDataSource.kt       | 163 ++++++++++++------
+ .../updater/deviceinfo/DeviceInfoUtils.kt     |   8 +
+ .../updater/signedlist/DownloadChecks.kt      |   8 +-
+ .../updater/signedlist/SignedListVerifier.kt  | 156 ++++++++++++++---
+ .../updater/signedlist/TrustedKeys.kt         |  25 ++-
+ .../updater/signedlist/UpdateSources.kt       |  11 +-
+ app/src/main/res/values/strings.xml           |   5 +
+ .../updater/signedlist/SignedDocumentsTest.kt | 157 +++++++++++++++++
+ .../emergency-ng-forged-key-id.json           |   6 +
+ .../signedlist/emergency-ng-metadata-key.json |   6 +
+ .../signedlist/emergency-ng-seq2.json         |   6 +
+ .../signedlist/emergency-ng-seq3-halt.json    |   6 +
+ 19 files changed, 601 insertions(+), 102 deletions(-)
+ create mode 100644 app/src/test/java/org/lineageos/updater/signedlist/SignedDocumentsTest.kt
+ create mode 100644 app/src/test/resources/signedlist/emergency-ng-forged-key-id.json
+ create mode 100644 app/src/test/resources/signedlist/emergency-ng-metadata-key.json
+ create mode 100644 app/src/test/resources/signedlist/emergency-ng-seq2.json
+ create mode 100644 app/src/test/resources/signedlist/emergency-ng-seq3-halt.json
+
+diff --git a/README.md b/README.md
+index 4e2090e..974e828 100644
+--- a/README.md
++++ b/README.md
+@@ -62,6 +62,27 @@ An entry with `"major": true` is a major upgrade the developer explicitly
+ released for this build: it is offered and installable even though its
+ `os_sdk_level` is higher, with `headline` shown next to it.
+ 
++Emergency notices
++-----------------
++An emergency notice, `<stable base>/v1/<image>/emergency.json`, is signed with
++one of the emergency keys in `TrustedKeys.kt`. It uses the same envelope as an
++update list. The emergency keys are separate keys: a metadata key cannot sign
++a notice. Both channels read it:
++```json
++{
++  "format": 1, "type": "emergency", "image": "o1s_ng", "seq": 2,
++  "issued_at": "2026-11-09T04:53:20Z",
++  "withdrawn": ["<sha256 of an update file>"], "halt": false, "message": "..."
++}
++```
++A withdrawn build is no longer offered, a downloaded copy is deleted, and it
++can't be installed. `halt` does that for every build. `message` is shown at the
++top of the app. A notice has no channel and never expires: the one with the
++highest `seq` stays in force until a notice with a higher `seq` replaces it.
++
++A notice that fails any check is ignored, and so is a failure to fetch one;
++neither stops the update check.
++
+ Host tests: `atest UpdaterSignedListTests`.
+ 
+ 
+diff --git a/app/Android.bp b/app/Android.bp
+index cb1882c..78f1929 100644
+--- a/app/Android.bp
++++ b/app/Android.bp
+@@ -101,7 +101,7 @@ prebuilt_etc {
+     filename_from_src: true,
+ }
+ 
+-// Host tests for the signed update list verifier and the download client:
++// Host tests for the signed document verifier and the download client:
+ // atest UpdaterSignedListTests
+ java_test_host {
+     name: "UpdaterSignedListTests",
+diff --git a/app/src/main/java/org/lineageos/updater/UpdaterApplication.kt b/app/src/main/java/org/lineageos/updater/UpdaterApplication.kt
+index 9769638..b50aaa7 100644
+--- a/app/src/main/java/org/lineageos/updater/UpdaterApplication.kt
++++ b/app/src/main/java/org/lineageos/updater/UpdaterApplication.kt
+@@ -43,6 +43,7 @@ class UpdaterApplication : Application() {
+             networkDataSource = networkDataSource,
+             localDataSource = localDataSource,
+             userPreferencesRepository = userPreferencesRepository,
++            appStateRepository = appStateRepository,
+         )
+     }
+ 
+diff --git a/app/src/main/java/org/lineageos/updater/UpdatesScaffoldActivity.kt b/app/src/main/java/org/lineageos/updater/UpdatesScaffoldActivity.kt
+index bb6bc87..6ad6485 100644
+--- a/app/src/main/java/org/lineageos/updater/UpdatesScaffoldActivity.kt
++++ b/app/src/main/java/org/lineageos/updater/UpdatesScaffoldActivity.kt
+@@ -11,6 +11,7 @@ import androidx.activity.ComponentActivity
+ import androidx.activity.compose.setContent
+ import androidx.activity.enableEdgeToEdge
+ import androidx.activity.viewModels
++import androidx.compose.foundation.background
+ import androidx.compose.foundation.layout.Column
+ import androidx.compose.foundation.layout.PaddingValues
+ import androidx.compose.foundation.layout.Row
+@@ -18,9 +19,12 @@ import androidx.compose.foundation.layout.calculateEndPadding
+ import androidx.compose.foundation.layout.calculateStartPadding
+ import androidx.compose.foundation.layout.fillMaxHeight
+ import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
+ import androidx.compose.foundation.layout.padding
+ import androidx.compose.foundation.rememberScrollState
+ import androidx.compose.foundation.verticalScroll
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.Text
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.CompositionLocalProvider
+ import androidx.compose.runtime.collectAsState
+@@ -30,6 +34,8 @@ import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.runtime.remember
+ import androidx.compose.runtime.setValue
+ import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.platform.LocalDensity
+ import androidx.compose.ui.platform.LocalLayoutDirection
+ import androidx.compose.ui.platform.LocalWindowInfo
+@@ -37,6 +43,8 @@ import androidx.compose.ui.res.stringResource
+ import androidx.compose.ui.unit.dp
+ import com.android.settingslib.spa.framework.compose.LocalNavController
+ import com.android.settingslib.spa.framework.compose.NavControllerWrapper
++import com.android.settingslib.spa.framework.theme.SettingsDimension
++import com.android.settingslib.spa.framework.theme.SettingsShape.CornerExtraLarge1
+ import com.android.settingslib.spa.framework.theme.SettingsTheme
+ import com.android.settingslib.spa.widget.preference.Preference
+ import com.android.settingslib.spa.widget.preference.PreferenceModel
+@@ -252,7 +260,41 @@ private fun UpdatesScaffold(
+ private fun UpdatesInformationPane(
+     modifier: Modifier = Modifier,
+ ) {
+-    DeviceInfoBanner(modifier = modifier)
++    Column(modifier = modifier) {
++        EmergencyCard()
++        DeviceInfoBanner()
++    }
++}
++
++/** The message of the emergency notice in force, if it withdraws anything. */
++@Composable
++private fun EmergencyCard(modifier: Modifier = Modifier) {
++    val context = LocalContext.current
++    val application = remember(context) { context.applicationContext as UpdaterApplication }
++    val emergency by application.appStateRepository.emergencyFlow.collectAsState(initial = null)
++    val notice = emergency?.takeIf { it.halt || it.withdrawn.isNotEmpty() } ?: return
++
++    Column(
++        modifier = modifier
++            .fillMaxWidth()
++            .padding(SettingsDimension.itemPadding)
++            .clip(CornerExtraLarge1)
++            .background(MaterialTheme.colorScheme.errorContainer)
++            .padding(SettingsDimension.itemPadding),
++    ) {
++        Text(
++            text = stringResource(
++                if (notice.halt) R.string.emergency_halt_title else R.string.emergency_withdrawn_title
++            ),
++            color = MaterialTheme.colorScheme.onErrorContainer,
++            style = MaterialTheme.typography.titleMedium,
++        )
++        Text(
++            text = notice.message ?: stringResource(R.string.emergency_default_message),
++            color = MaterialTheme.colorScheme.onErrorContainer,
++            style = MaterialTheme.typography.bodyMedium,
++        )
++    }
+ }
+ 
+ @Composable
+diff --git a/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java b/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java
+index 8ae48d7..e89d273 100644
+--- a/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java
++++ b/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java
+@@ -30,6 +30,7 @@ import org.lineageos.updater.data.UpdateStatus;
+ import org.lineageos.updater.data.UserPreferencesRepository;
+ import org.lineageos.updater.misc.Utils;
+ import org.lineageos.updater.notifications.NotificationHelper;
++import org.lineageos.updater.signedlist.EmergencyNotice;
+ import org.lineageos.updater.util.InstallUtils;
+ import org.lineageos.updater.util.OtaMetadataParser;
+ import org.lineageos.updater.util.StringUtil;
+@@ -198,6 +199,12 @@ public class UpdaterService extends Service {
+                 Log.e(TAG, "The update list has expired, not installing " + downloadId);
+                 return START_NOT_STICKY;
+             }
++            EmergencyNotice emergency = ((UpdaterApplication) getApplication())
++                    .getAppStateRepository().getEmergencyBlocking();
++            if (emergency != null && emergency.withdraws(downloadId)) {
++                Log.e(TAG, "Update withdrawn, not installing " + downloadId);
++                return START_NOT_STICKY;
++            }
+             boolean canStreamUpdate = InstallUtils.canStreamUpdate(update,
+                     mUserPreferencesRepository.getStreamUpdatesBlocking());
+             if (!canStreamUpdate && !update.getStatus().hasVerifiedPackage()) {
+diff --git a/app/src/main/java/org/lineageos/updater/data/AppStateRepository.kt b/app/src/main/java/org/lineageos/updater/data/AppStateRepository.kt
+index 3969a21..624811a 100644
+--- a/app/src/main/java/org/lineageos/updater/data/AppStateRepository.kt
++++ b/app/src/main/java/org/lineageos/updater/data/AppStateRepository.kt
+@@ -15,10 +15,15 @@ import androidx.datastore.preferences.core.longPreferencesKey
+ import androidx.datastore.preferences.core.stringPreferencesKey
+ import androidx.datastore.preferences.preferencesDataStore
+ import kotlinx.coroutines.flow.Flow
++import kotlinx.coroutines.flow.distinctUntilChanged
+ import kotlinx.coroutines.flow.first
+ import kotlinx.coroutines.flow.map
+ import kotlinx.coroutines.runBlocking
+ import org.lineageos.updater.deviceinfo.DeviceInfoUtils
++import org.lineageos.updater.signedlist.EmergencyNotice
++import org.lineageos.updater.signedlist.SignedDocument
++import org.lineageos.updater.signedlist.SignedListVerifier
++import org.lineageos.updater.signedlist.UpdateSources
+ import kotlin.time.Duration.Companion.seconds
+ 
+ private const val APP_STATE_DATASTORE_NAME = "app_state"
+@@ -49,8 +54,10 @@ class AppStateRepository(context: Context) {
+     }
+ 
+     /**
+-     * What the last accepted signed list for [image]/[channel] looked like.
+-     * Used to refuse older lists (replay) and lists a wrong clock would revive.
++     * What the last accepted signed document for [image] looked like. Used to
++     * refuse older documents (replay) and ones a wrong clock would revive. The
++     * documents of an image are told apart by their file name: the channel for
++     * an update list, see [UpdateSources] for the emergency notice.
+      */
+     data class SignedListState(
+         val lastSeq: Long = 0,
+@@ -58,21 +65,24 @@ class AppStateRepository(context: Context) {
+         val highestIssuedAt: Long = 0,
+     )
+ 
+-    private fun seqKey(image: String, channel: String) =
+-        longPreferencesKey("signed_list_seq_${image}_$channel")
++    private fun seqKey(image: String, name: String) =
++        longPreferencesKey("signed_list_seq_${image}_$name")
+ 
+-    private fun shaKey(image: String, channel: String) =
+-        stringPreferencesKey("signed_list_sha256_${image}_$channel")
++    private fun shaKey(image: String, name: String) =
++        stringPreferencesKey("signed_list_sha256_${image}_$name")
++
++    private fun payloadKey(image: String, name: String) =
++        stringPreferencesKey("signed_payload_${image}_$name")
+ 
+     private val highestIssuedAtKey = longPreferencesKey("signed_list_highest_issued_at")
+ 
+     private val listExpiresAtKey = longPreferencesKey("signed_list_expires_at")
+ 
+-    suspend fun getSignedListState(image: String, channel: String): SignedListState {
++    suspend fun getSignedListState(image: String, name: String): SignedListState {
+         val preferences = appState.data.first()
+         return SignedListState(
+-            lastSeq = preferences[seqKey(image, channel)] ?: 0,
+-            lastPayloadSha256 = preferences[shaKey(image, channel)],
++            lastSeq = preferences[seqKey(image, name)] ?: 0,
++            lastPayloadSha256 = preferences[shaKey(image, name)],
+             highestIssuedAt = preferences[highestIssuedAtKey] ?: 0,
+         )
+     }
+@@ -108,4 +118,26 @@ class AppStateRepository(context: Context) {
+     }
+ 
+     fun isSignedListExpiredBlocking(): Boolean = runBlocking { isSignedListExpired() }
++
++    /** Remembers an accepted emergency notice, with its content. */
++    suspend fun setSignedDocumentAccepted(image: String, name: String, document: SignedDocument<*>) {
++        appState.edit { preferences ->
++            if (document.seq < (preferences[seqKey(image, name)] ?: 0)) return@edit
++            preferences[seqKey(image, name)] = document.seq
++            preferences[shaKey(image, name)] = document.payloadSha256
++            preferences[payloadKey(image, name)] = document.payload
++            val highest = preferences[highestIssuedAtKey] ?: 0
++            if (document.issuedAt > highest) preferences[highestIssuedAtKey] = document.issuedAt
++        }
++    }
++
++    /** The emergency notice in force, if any. */
++    val emergencyFlow: Flow<EmergencyNotice?> = appState.data.map { preferences ->
++        DeviceInfoUtils.image?.let { preferences[payloadKey(it, UpdateSources.EMERGENCY_NAME)] }
++            ?.let(SignedListVerifier::emergencyFromPayload)
++    }.distinctUntilChanged()
++
++    suspend fun getEmergency(): EmergencyNotice? = emergencyFlow.first()
++
++    fun getEmergencyBlocking(): EmergencyNotice? = runBlocking { getEmergency() }
+ }
+diff --git a/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt b/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
+index 8ce2255..3b454e7 100644
+--- a/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
++++ b/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
+@@ -27,6 +27,7 @@ class UpdatesRepository(
+     private val networkDataSource: UpdatesNetworkDataSource,
+     private val localDataSource: UpdatesLocalDataSource,
+     private val userPreferencesRepository: UserPreferencesRepository,
++    private val appStateRepository: AppStateRepository,
+ ) {
+     fun observeLocalUpdates(): Flow<List<Update>> = localDataSource.observeUpdates()
+ 
+@@ -48,8 +49,10 @@ class UpdatesRepository(
+         return true
+     }
+ 
+-    private suspend fun removeListedUpdates() = withContext(Dispatchers.IO) {
+-        localDataSource.getUpdates().filter { it.downloadId != Update.LOCAL_ID }.forEach {
++    private suspend fun removeListedUpdates(
++        only: (Update) -> Boolean = { true },
++    ) = withContext(Dispatchers.IO) {
++        localDataSource.getUpdates().filter { it.downloadId != Update.LOCAL_ID && only(it) }.forEach {
+             it.file?.delete()
+             localDataSource.removeUpdate(it.downloadId)
+         }
+@@ -58,7 +61,8 @@ class UpdatesRepository(
+     /**
+      * Fetches available updates from the server, syncs the local database, and posts a
+      * notification if new updates are found. Callers observe [observeLocalUpdates] for results —
+-     * Room only emits when the stored data actually changes.
++     * Room only emits when the stored data actually changes. The emergency notice is refreshed
++     * on the way.
+      *
+      * @return the timestamp of the fetch, or null if skipped due to no network.
+      * @throws IOException on network or HTTP errors.
+@@ -67,6 +71,13 @@ class UpdatesRepository(
+     suspend fun fetchUpdates(): Long? {
+         if (!networkMonitor.currentNetworkState.isOnline) return null
+ 
++        val emergency = withContext(Dispatchers.IO) {
++            networkDataSource.refreshEmergency()
++            appStateRepository.getEmergency()
++        }
++        // Withdrawn builds go at once, whatever happens to the update list below.
++        if (emergency != null) removeListedUpdates { emergency.withdraws(it.downloadId) }
++
+         val localUpdates = withContext(Dispatchers.IO) {
+             localDataSource.getUpdates()
+         }.associateBy { it.downloadId }
+@@ -83,7 +94,9 @@ class UpdatesRepository(
+         // null = no list published yet: keep everything. An empty signed list
+         // withdraws every build it no longer lists (handled below).
+         val networkUpdates = withContext(Dispatchers.IO) {
+-            networkDataSource.fetchUpdates()?.map { it.toUpdate() }?.filter { filterUpdates(it) }
++            networkDataSource.fetchUpdates()?.map { it.toUpdate() }?.filter {
++                filterUpdates(it) && emergency?.withdraws(it.downloadId) != true
++            }
+         } ?: return System.currentTimeMillis()
+ 
+         val networkIds = networkUpdates.map { it.downloadId }.toSet()
+diff --git a/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt b/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt
+index 0950ca6..ea801fd 100644
+--- a/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt
++++ b/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt
+@@ -44,8 +44,9 @@ class UpdateCheckException(val kind: Kind, message: String, cause: Throwable? =
+ }
+ 
+ /**
+- * Fetches the signed update list for this build's image and the selected channel.
+- * Only lists signed with one of [TrustedKeys] are used.
++ * Fetches the signed documents for this build's image: the update list of the
++ * selected channel and the emergency notice. Only documents signed with one of
++ * [TrustedKeys] are used.
+  */
+ class UpdatesNetworkDataSource(
+     private val userPreferencesRepository: UserPreferencesRepository,
+@@ -60,15 +61,79 @@ class UpdatesNetworkDataSource(
+         SignedListVerifier(TrustedKeys.forBuild(DeviceInfoUtils.isDebuggable))
+     }
+ 
++    private val emergencyVerifier by lazy {
++        SignedListVerifier(TrustedKeys.emergencyForBuild(DeviceInfoUtils.isDebuggable))
++    }
++
+     /** Returns the verified entries, or null when no list is published for this image. */
+     suspend fun fetchUpdates(): List<NetworkUpdate>? {
+         val channel = userPreferencesRepository.getChannel()
+-        val image = UpdateSources.imageFor(DeviceInfoUtils.device, DeviceInfoUtils.variant)
+-            ?: throw UpdateCheckException(
+-                UpdateCheckException.Kind.NOT_CONFIGURED,
+-                "No image for device '${DeviceInfoUtils.device}' variant '${DeviceInfoUtils.variant}'",
++        val image = image()
++        val url = UpdateSources.listUrl(baseUrl(channel), image, channel)
++        val body = fetch(url, testerId(channel))
++        if (body == null) {
++            Log.i(TAG, "No list published at $url")
++            return null
++        }
++
++        val policy = UpdateSources.UrlPolicy(channel, DownloadChecks.testOrigin())
++        val list = try {
++            verifier.verifyUpdateList(
++                body,
++                expectation(image, channel, channel.id).copy(
++                    minSeq = TrustedKeys.MIN_SEQ,
++                    isAllowedUrl = policy::isAllowedDownload,
++                ),
+             )
+-        val testerId = if (channel == Channel.TESTER) {
++        } catch (e: SignedListException) {
++            throw UpdateCheckException(
++                if (e.reason == Reason.EXPIRED || e.reason == Reason.NOT_YET_VALID) {
++                    UpdateCheckException.Kind.LIST_NOT_CURRENT
++                } else {
++                    UpdateCheckException.Kind.VERIFICATION_FAILED
++                },
++                "Rejected list from $url: ${e.reason} ${e.message}",
++                e,
++            )
++        }
++        Log.i(TAG, "Accepted list $image/${channel.id} seq ${list.seq} (key ${list.keyId})")
++        appStateRepository.setSignedListAccepted(
++            image, channel.id, list.seq, list.payloadSha256, list.issuedAt, list.expiresAt
++        )
++        return list.updates.map { it.toNetworkUpdate() }
++    }
++
++    /**
++     * Fetches the emergency notice of this image and stores it if it verifies.
++     * Both channels read it from where the stable lists are, without a tester
++     * ID. A failure never fails the update check; the notice already stored
++     * stays in force.
++     */
++    suspend fun refreshEmergency() {
++        try {
++            val image = image()
++            val name = UpdateSources.EMERGENCY_NAME
++            val url = UpdateSources.emergencyUrl(baseUrl(Channel.STABLE), image)
++            val body = fetch(url, testerId = null) ?: return
++            val notice = emergencyVerifier.verifyEmergency(
++                body, expectation(image, Channel.STABLE, name)
++            )
++            appStateRepository.setSignedDocumentAccepted(image, name, notice)
++            Log.i(TAG, "Accepted emergency notice $image seq ${notice.seq} (key ${notice.keyId})")
++        } catch (e: SignedListException) {
++            Log.w(TAG, "Ignoring emergency notice: ${e.reason} ${e.message}")
++        } catch (e: IOException) {
++            Log.w(TAG, "Could not fetch the emergency notice: ${e.message}")
++        }
++    }
++
++    private fun image(): String = DeviceInfoUtils.image ?: throw UpdateCheckException(
++        UpdateCheckException.Kind.NOT_CONFIGURED,
++        "No image for device '${DeviceInfoUtils.device}' variant '${DeviceInfoUtils.variant}'",
++    )
++
++    private suspend fun testerId(channel: Channel): String? =
++        if (channel == Channel.TESTER) {
+             userPreferencesRepository.getTesterId().ifEmpty {
+                 throw UpdateCheckException(
+                     UpdateCheckException.Kind.TESTER_ID_MISSING, "No tester ID set"
+@@ -78,75 +143,65 @@ class UpdatesNetworkDataSource(
+             null
+         }
+ 
+-        val testBase = DeviceInfoUtils.testBaseUri.trim()
+-        val baseUrl = when {
+-            testBase.isNotEmpty() && UpdateSources.isAcceptableTestBaseUrl(testBase) -> {
+-                Log.w(TAG, "Using test list server $testBase")
+-                testBase
+-            }
+-
+-            channel == Channel.TESTER -> UpdateSources.TESTER_BASE_URL
+-            else -> UpdateSources.STABLE_BASE_URL
++    private fun baseUrl(channel: Channel): String {
++        DownloadChecks.testBaseUrl()?.let {
++            Log.w(TAG, "Using test list server $it")
++            return it
++        }
++        return if (channel == Channel.TESTER) {
++            UpdateSources.TESTER_BASE_URL
++        } else {
++            UpdateSources.STABLE_BASE_URL
+         }
+-        val url = UpdateSources.listUrl(baseUrl, image, channel)
++    }
++
++    /** What the document [name] of [image] must look like to be accepted now. */
++    private suspend fun expectation(
++        image: String,
++        channel: Channel,
++        name: String,
++    ): SignedListVerifier.Expectation {
++        val state = appStateRepository.getSignedListState(image, name)
++        return SignedListVerifier.Expectation(
++            image = image,
++            channel = channel.id,
++            nowSeconds = System.currentTimeMillis() / 1000,
++            lastSeq = state.lastSeq,
++            lastPayloadSha256 = state.lastPayloadSha256,
++            highestIssuedAt = state.highestIssuedAt,
++            minSeq = 1,
++        )
++    }
+ 
++    /**
++     * GETs a signed document, with [testerId] for the check server. Returns
++     * null when the server has no such document (HTTP 404).
++     */
++    private fun fetch(url: String, testerId: String?): ByteArray? {
+         val request = Request.Builder()
+             .url(url)
+             .apply { testerId?.let { header(UpdateSources.TESTER_ID_HEADER, it) } }
+             .build()
+ 
+-        val body = client.newCall(request).execute().use { response ->
++        return client.newCall(request).execute().use { response ->
+             if (response.code == 404) {
+-                if (channel == Channel.TESTER) {
+-                    // The check server answers 404 for unknown IDs and missing lists alike.
++                if (testerId != null) {
++                    // The check server answers 404 for unknown IDs and missing documents alike.
+                     throw UpdateCheckException(
+                         UpdateCheckException.Kind.TESTER_ID_REJECTED, "HTTP 404 for $url"
+                     )
+                 }
+-                Log.i(TAG, "No list published at $url")
+                 return null
+             }
+             if (!response.isSuccessful) {
+                 throw IOException("Unexpected HTTP status: ${response.code}")
+             }
+             val source = response.body?.source() ?: throw IOException("Empty response body")
+-            // Read at most one byte more than allowed, so oversize lists are detected.
++            // Read at most one byte more than allowed, so oversize documents are detected.
+             val limit = SignedListVerifier.MAX_DOCUMENT_BYTES + 1L
+             source.request(limit)
+             val available = minOf(source.buffer.size, limit)
+             source.buffer.readByteArray(available)
+         }
+-
+-        val state = appStateRepository.getSignedListState(image, channel.id)
+-        val policy = UpdateSources.UrlPolicy(channel, DownloadChecks.testOrigin())
+-        val list = try {
+-            verifier.verifyUpdateList(
+-                body,
+-                SignedListVerifier.Expectation(
+-                    image = image,
+-                    channel = channel.id,
+-                    nowSeconds = System.currentTimeMillis() / 1000,
+-                    lastSeq = state.lastSeq,
+-                    lastPayloadSha256 = state.lastPayloadSha256,
+-                    highestIssuedAt = state.highestIssuedAt,
+-                    isAllowedUrl = policy::isAllowedDownload,
+-                ),
+-            )
+-        } catch (e: SignedListException) {
+-            throw UpdateCheckException(
+-                if (e.reason == Reason.EXPIRED || e.reason == Reason.NOT_YET_VALID) {
+-                    UpdateCheckException.Kind.LIST_NOT_CURRENT
+-                } else {
+-                    UpdateCheckException.Kind.VERIFICATION_FAILED
+-                },
+-                "Rejected list from $url: ${e.reason} ${e.message}",
+-                e,
+-            )
+-        }
+-        Log.i(TAG, "Accepted list $image/${channel.id} seq ${list.seq} (key ${list.keyId})")
+-        appStateRepository.setSignedListAccepted(
+-            image, channel.id, list.seq, list.payloadSha256, list.issuedAt, list.expiresAt
+-        )
+-        return list.updates.map { it.toNetworkUpdate() }
+     }
+ }
+diff --git a/app/src/main/java/org/lineageos/updater/deviceinfo/DeviceInfoUtils.kt b/app/src/main/java/org/lineageos/updater/deviceinfo/DeviceInfoUtils.kt
+index 32b2f8f..b3e355d 100644
+--- a/app/src/main/java/org/lineageos/updater/deviceinfo/DeviceInfoUtils.kt
++++ b/app/src/main/java/org/lineageos/updater/deviceinfo/DeviceInfoUtils.kt
+@@ -7,6 +7,7 @@ package org.lineageos.updater.deviceinfo
+ 
+ import android.os.Build
+ import android.os.SystemProperties
++import org.lineageos.updater.signedlist.UpdateSources
+ import com.android.settingslib.DeviceInfoUtils as SettingsLibDeviceInfoUtils
+ 
+ object DeviceInfoUtils : SettingsLibDeviceInfoUtils() {
+@@ -54,6 +55,13 @@ object DeviceInfoUtils : SettingsLibDeviceInfoUtils() {
+     @JvmStatic
+     val variant: String = SystemProperties.get(PROP_UPDATER_VARIANT, "")
+ 
++    /**
++     * `<device>_<variant>`, what update lists and notices are published for, or
++     * null when the build doesn't say which variant it is.
++     */
++    @JvmStatic
++    val image: String? = UpdateSources.imageFor(device, variant)
++
+     @JvmStatic
+     val isDebuggable: Boolean = SystemProperties.getBoolean(PROP_DEBUGGABLE, false)
+ 
+diff --git a/app/src/main/java/org/lineageos/updater/signedlist/DownloadChecks.kt b/app/src/main/java/org/lineageos/updater/signedlist/DownloadChecks.kt
+index d118e61..a928c75 100644
+--- a/app/src/main/java/org/lineageos/updater/signedlist/DownloadChecks.kt
++++ b/app/src/main/java/org/lineageos/updater/signedlist/DownloadChecks.kt
+@@ -16,11 +16,13 @@ object DownloadChecks {
+     private const val TAG = "DownloadChecks"
+     private val SHA256_REGEX = Regex("^[0-9a-f]{64}$")
+ 
++    /** Base URL of the debug test server, or null when none is set (always null on user builds). */
++    fun testBaseUrl(): String? = DeviceInfoUtils.testBaseUri.trim()
++        .takeIf { it.isNotEmpty() && UpdateSources.isAcceptableTestBaseUrl(it) }
++
+     /** Origin of the debug test server, or null when none is set (always null on user builds). */
+     @JvmStatic
+-    fun testOrigin(): String? = DeviceInfoUtils.testBaseUri.trim()
+-        .takeIf { it.isNotEmpty() && UpdateSources.isAcceptableTestBaseUrl(it) }
+-        ?.let { UpdateSources.originOf(it) }
++    fun testOrigin(): String? = testBaseUrl()?.let { UpdateSources.originOf(it) }
+ 
+     /**
+      * Whether a download may start at, or be redirected to, [url]. Lists were
+diff --git a/app/src/main/java/org/lineageos/updater/signedlist/SignedListVerifier.kt b/app/src/main/java/org/lineageos/updater/signedlist/SignedListVerifier.kt
+index d13983c..0f72d96 100644
+--- a/app/src/main/java/org/lineageos/updater/signedlist/SignedListVerifier.kt
++++ b/app/src/main/java/org/lineageos/updater/signedlist/SignedListVerifier.kt
+@@ -25,14 +25,14 @@ import java.time.format.DateTimeParseException
+ import java.util.Base64
+ 
+ /**
+- * Verifies signed update lists.
++ * Verifies signed documents: update lists and emergency notices.
+  *
+- * A list is a JSON envelope:
++ * A document is a JSON envelope:
+  * ```
+  * {"format": 1, "key_id": "...", "payload": "<base64 of the exact signed bytes>",
+  *  "sig": "<base64 DER ECDSA P-256 / SHA-256 signature over those bytes>"}
+  * ```
+- * The payload is itself JSON (see [parseUpdateList]). Only the raw payload bytes
++ * The payload is itself JSON (see [parseHeader]). Only the raw payload bytes
+  * are signed, so there is no canonicalisation step that could differ between the
+  * signer and this verifier.
+  *
+@@ -63,10 +63,7 @@ class SignedListVerifier(trustedKeys: List<TrustedKey>) {
+         val sha256: String = sha256Hex(bytes)
+     }
+ 
+-    /**
+-     * Checks size, envelope shape and signature. Shared by every signed document
+-     * (update lists now; emergency notices later).
+-     */
++    /** Checks size, envelope shape and signature. Shared by every signed document. */
+     fun verifyEnvelope(raw: ByteArray): VerifiedPayload {
+         if (raw.size > MAX_DOCUMENT_BYTES) fail(Reason.TOO_LARGE, "list is ${raw.size} bytes")
+         val envelope = parseObject(decodeUtf8(raw), "envelope")
+@@ -97,31 +94,69 @@ class SignedListVerifier(trustedKeys: List<TrustedKey>) {
+         return parseUpdateList(verified, expect)
+     }
+ 
+-    private fun parseUpdateList(verified: VerifiedPayload, expect: Expectation): SignedUpdateList {
++    /**
++     * Verifies [raw] and returns the emergency notice in it, or throws
++     * [SignedListException]. A notice has no channel and never expires: of
++     * [expect], only the image and the last accepted notice matter. The
++     * verifier must have been made with the emergency keys.
++     */
++    fun verifyEmergency(raw: ByteArray, expect: Expectation): SignedDocument<EmergencyNotice> {
++        val verified = verifyEnvelope(raw)
++        val header = parseHeader(verified, TYPE_EMERGENCY, expect, perChannel = false)
++        return SignedDocument(
++            verified.keyId, header.seq, header.issuedAt, verified.sha256,
++            String(verified.bytes), parseEmergency(header.payload),
++        )
++    }
++
++    private class Header(
++        val payload: JsonObject,
++        val seq: Long,
++        val issuedAt: Long,
++        val expiresAt: Long,
++    )
++
++    /**
++     * The checks every payload gets: format, type, image and sequence number,
++     * and for documents that belong to a channel ([perChannel]) also the channel
++     * and the validity window.
++     */
++    private fun parseHeader(
++        verified: VerifiedPayload,
++        type: String,
++        expect: Expectation,
++        perChannel: Boolean = true,
++    ): Header {
+         val p = parseObject(decodeUtf8(verified.bytes), "payload")
+         val format = p.long("format")
+         if (format != 1L) fail(Reason.UNSUPPORTED_FORMAT, "payload format $format")
+-        val type = p.string("type")
+-        if (type != TYPE_UPDATES) fail(Reason.WRONG_TYPE, "payload type $type")
++        val actualType = p.string("type")
++        if (actualType != type) fail(Reason.WRONG_TYPE, "payload type $actualType")
+ 
+         val image = p.string("image")
+         if (image != expect.image) fail(Reason.WRONG_IMAGE, "list is for $image, not ${expect.image}")
+-        val channel = p.string("channel")
+-        if (channel != expect.channel) {
+-            fail(Reason.WRONG_CHANNEL, "list is for channel $channel, not ${expect.channel}")
++        if (perChannel) {
++            val channel = p.string("channel")
++            if (channel != expect.channel) {
++                fail(Reason.WRONG_CHANNEL, "list is for channel $channel, not ${expect.channel}")
++            }
+         }
+ 
+         val seq = p.long("seq", 1, Long.MAX_VALUE)
+-        val issuedAt = p.time("issued_at")
+-        val expiresAt = p.time("expires_at")
+-        if (expiresAt <= issuedAt || expiresAt - issuedAt > MAX_VALIDITY_SECONDS) {
+-            fail(Reason.MALFORMED, "validity window is not plausible")
+-        }
+-        if (issuedAt > expect.nowSeconds + MAX_CLOCK_SKEW_SECONDS) {
+-            fail(Reason.NOT_YET_VALID, "list issued in the future")
++        var issuedAt = 0L
++        var expiresAt = 0L
++        if (perChannel) {
++            issuedAt = p.time("issued_at")
++            expiresAt = p.time("expires_at")
++            if (expiresAt <= issuedAt || expiresAt - issuedAt > MAX_VALIDITY_SECONDS) {
++                fail(Reason.MALFORMED, "validity window is not plausible")
++            }
++            if (issuedAt > expect.nowSeconds + MAX_CLOCK_SKEW_SECONDS) {
++                fail(Reason.NOT_YET_VALID, "list issued in the future")
++            }
++            val effectiveNow = maxOf(expect.nowSeconds, expect.highestIssuedAt)
++            if (expiresAt <= effectiveNow) fail(Reason.EXPIRED, "list expired")
+         }
+-        val effectiveNow = maxOf(expect.nowSeconds, expect.highestIssuedAt)
+-        if (expiresAt <= effectiveNow) fail(Reason.EXPIRED, "list expired")
+ 
+         if (seq < expect.minSeq || seq < expect.lastSeq) {
+             fail(Reason.REPLAYED, "seq $seq is older than ${maxOf(expect.minSeq, expect.lastSeq)}")
+@@ -131,8 +166,13 @@ class SignedListVerifier(trustedKeys: List<TrustedKey>) {
+         ) {
+             fail(Reason.REPLAYED, "different list with the same seq $seq")
+         }
++        return Header(p, seq, issuedAt, expiresAt)
++    }
+ 
+-        val updatesJson = p["updates"] as? JsonArray ?: fail(Reason.MALFORMED, "updates missing")
++    private fun parseUpdateList(verified: VerifiedPayload, expect: Expectation): SignedUpdateList {
++        val header = parseHeader(verified, TYPE_UPDATES, expect)
++        val updatesJson =
++            header.payload["updates"] as? JsonArray ?: fail(Reason.MALFORMED, "updates missing")
+         if (updatesJson.size > MAX_ENTRIES) fail(Reason.TOO_LARGE, "too many entries")
+         val updates = updatesJson.mapIndexed { i, e -> parseEntry(e, i, expect) }
+         if (updates.map { it.sha256 }.toSet().size != updates.size) {
+@@ -141,11 +181,11 @@ class SignedListVerifier(trustedKeys: List<TrustedKey>) {
+ 
+         return SignedUpdateList(
+             keyId = verified.keyId,
+-            image = image,
+-            channel = channel,
+-            seq = seq,
+-            issuedAt = issuedAt,
+-            expiresAt = expiresAt,
++            image = expect.image,
++            channel = expect.channel,
++            seq = header.seq,
++            issuedAt = header.issuedAt,
++            expiresAt = header.expiresAt,
+             payloadSha256 = verified.sha256,
+             updates = updates,
+         )
+@@ -181,6 +221,7 @@ class SignedListVerifier(trustedKeys: List<TrustedKey>) {
+         const val MAX_DOCUMENT_BYTES = 64 * 1024
+         const val MAX_ENTRIES = 64
+         const val TYPE_UPDATES = "updates"
++        const val TYPE_EMERGENCY = "emergency"
+         const val SIGNATURE_ALGORITHM = "SHA256withECDSA"
+         const val MAX_CLOCK_SKEW_SECONDS = 24L * 3600
+         const val MAX_VALIDITY_SECONDS = 400L * 24 * 3600
+@@ -197,11 +238,31 @@ class SignedListVerifier(trustedKeys: List<TrustedKey>) {
+         private val TIME_REGEX = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+         private val INTEGER_REGEX = Regex("^-?[0-9]{1,19}$")
+ 
++        // Emergency texts: no control characters other than line breaks.
++        private val TEXT_REGEX = Regex("^[^\\u0000-\\u0009\\u000b-\\u001f\\u007f-\\u009f]+$")
++
+         private val json = Json { isLenient = false }
+ 
+         fun sha256Hex(bytes: ByteArray): String =
+             MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+ 
++        /** Reads the notice back from a payload that [verifyEmergency] accepted earlier. */
++        fun emergencyFromPayload(payload: String): EmergencyNotice? =
++            runCatching { parseEmergency(parseObject(payload, "payload")) }.getOrNull()
++
++        private fun parseEmergency(p: JsonObject): EmergencyNotice {
++            val withdrawn = p["withdrawn"] as? JsonArray ?: fail(Reason.MALFORMED, "withdrawn missing")
++            if (withdrawn.size > MAX_ENTRIES) fail(Reason.TOO_LARGE, "too many entries")
++            return EmergencyNotice(
++                withdrawn = withdrawn.map { e ->
++                    (e as? JsonPrimitive)?.takeIf { it.isString && SHA256_REGEX.matches(it.content) }
++                        ?.content ?: fail(Reason.BAD_ENTRY, "withdrawn entry is not a SHA-256")
++                }.toSet(),
++                halt = p.optionalBoolean("halt") ?: false,
++                message = p.optionalText("message", 500),
++            )
++        }
++
+         private fun decodeKey(spki: String): PublicKey {
+             val key = KeyFactory.getInstance("EC")
+                 .generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(spki)))
+@@ -254,6 +315,19 @@ class SignedListVerifier(trustedKeys: List<TrustedKey>) {
+             return string(name, regex)
+         }
+ 
++        /** A text of at most [maxLength] characters, line breaks allowed. */
++        private fun JsonObject.text(name: String, maxLength: Int): String {
++            val s = string(name, TEXT_REGEX)
++            if (s.length > maxLength) fail(Reason.MALFORMED, "$name is too long")
++            return s
++        }
++
++        private fun JsonObject.optionalText(name: String, maxLength: Int): String? {
++            val e = this[name]
++            if (e == null || e is JsonNull) return null
++            return text(name, maxLength)
++        }
++
+         private fun JsonObject.optionalBoolean(name: String): Boolean? {
+             val e = this[name]
+             if (e == null || e is JsonNull) return null
+@@ -317,3 +391,29 @@ data class SignedUpdateEntry(
+     /** Short text shown with a major upgrade. */
+     val headline: String?,
+ )
++
++/** A verified emergency notice. */
++class SignedDocument<T>(
++    val keyId: String,
++    val seq: Long,
++    /** 0 for a document without a validity window (an emergency notice). */
++    val issuedAt: Long,
++    val payloadSha256: String,
++    /** The signed payload; stored so the content can be read back later. */
++    val payload: String,
++    val content: T,
++)
++
++/**
++ * What the developer pulled back. It stays in force until a notice with a
++ * higher sequence number replaces it.
++ */
++data class EmergencyNotice(
++    /** SHA-256 of the withdrawn update files. */
++    val withdrawn: Set<String>,
++    /** Every update is withdrawn, also ones that are not named. */
++    val halt: Boolean,
++    val message: String?,
++) {
++    fun withdraws(sha256: String) = halt || sha256 in withdrawn
++}
+diff --git a/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt b/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt
+index 4ad620f..b34026d 100644
+--- a/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt
++++ b/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt
+@@ -6,7 +6,7 @@
+ package org.lineageos.updater.signedlist
+ 
+ /**
+- * A public key that may sign update lists.
++ * A public key that may sign update lists, or emergency notices.
+  *
+  * @property id the `key_id` the list envelope names.
+  * @property spki the X.509 SubjectPublicKeyInfo (DER, base64) of an ECDSA P-256 key.
+@@ -45,6 +45,26 @@ object TrustedKeys {
+         // END DEVELOPMENT KEYS
+     )
+ 
++    /**
++     * Keys for emergency notices, trusted on every build. They are kept apart
++     * from the metadata keys: a metadata key cannot sign a notice, and an
++     * emergency key cannot sign a list.
++     */
++    val emergencyRelease: List<TrustedKey> = listOf(
++        // BEGIN EMERGENCY RELEASE KEYS
++        // END EMERGENCY RELEASE KEYS
++    )
++
++    /** Development key for emergency notices, only trusted on debuggable builds. */
++    val emergencyDevelopment: List<TrustedKey> = listOf(
++        // BEGIN EMERGENCY DEVELOPMENT KEYS
++        TrustedKey(
++            "test-emergency-2026a",
++            "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEEWqV8bEP77V64thkCupf5uBBJFy7fED8gyCG6ZvQ0dgIZq/bI6EaRT64UxPhKrz4+a/F6gxxRruM9XfLyMJ38Q==",
++        ),
++        // END EMERGENCY DEVELOPMENT KEYS
++    )
++
+     /**
+      * The lowest list sequence number this build accepts, so a factory reset
+      * (which forgets the last seen sequence) cannot be used to replay an old list.
+@@ -54,4 +74,7 @@ object TrustedKeys {
+ 
+     fun forBuild(debuggable: Boolean): List<TrustedKey> =
+         if (debuggable) release + development else release
++
++    fun emergencyForBuild(debuggable: Boolean): List<TrustedKey> =
++        if (debuggable) emergencyRelease + emergencyDevelopment else emergencyRelease
+ }
+diff --git a/app/src/main/java/org/lineageos/updater/signedlist/UpdateSources.kt b/app/src/main/java/org/lineageos/updater/signedlist/UpdateSources.kt
+index 91921a2..07547b2 100644
+--- a/app/src/main/java/org/lineageos/updater/signedlist/UpdateSources.kt
++++ b/app/src/main/java/org/lineageos/updater/signedlist/UpdateSources.kt
+@@ -25,6 +25,9 @@ object UpdateSources {
+ 
+     const val RELEASES_PAGE_URL = "https://github.com/$GITHUB_REPO/releases"
+ 
++    /** File name (without .json) of the emergency notice of an image. */
++    const val EMERGENCY_NAME = "emergency"
++
+     /** Header that carries the tester ID to the check server. */
+     const val TESTER_ID_HEADER = "X-Era-Id"
+ 
+@@ -50,7 +53,13 @@ object UpdateSources {
+         }
+ 
+     fun listUrl(baseUrl: String, image: String, channel: Channel) =
+-        "${baseUrl.trimEnd('/')}/v1/$image/${channel.id}.json"
++        documentUrl(baseUrl, image, channel.id)
++
++    /** Emergency notices are per image, for both channels, next to the stable list. */
++    fun emergencyUrl(baseUrl: String, image: String) = documentUrl(baseUrl, image, EMERGENCY_NAME)
++
++    private fun documentUrl(baseUrl: String, image: String, name: String) =
++        "${baseUrl.trimEnd('/')}/v1/$image/$name.json"
+ 
+     /**
+      * Checks a debug base URL: HTTPS anywhere, or plain HTTP to this device only
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 7b23757..8e30cc6 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -76,6 +76,11 @@
+     <string name="updates_check_tester_id_missing">Enter your tester ID in the update preferences to use the tester channel.</string>
+     <string name="updates_check_tester_id_rejected">The tester ID wasn\'t accepted. Check it in the update preferences.</string>
+ 
++    <!-- Emergency notice -->
++    <string name="emergency_withdrawn_title">Update withdrawn</string>
++    <string name="emergency_halt_title">Updates are paused</string>
++    <string name="emergency_default_message">The developer pulled an update back. It is no longer offered here.</string>
++
+     <!-- Update channel -->
+     <string name="pref_category_channel">Update channel</string>
+     <string name="channel_title">Channel</string>
+diff --git a/app/src/test/java/org/lineageos/updater/signedlist/SignedDocumentsTest.kt b/app/src/test/java/org/lineageos/updater/signedlist/SignedDocumentsTest.kt
+new file mode 100644
+index 0000000..0519c25
+--- /dev/null
++++ b/app/src/test/java/org/lineageos/updater/signedlist/SignedDocumentsTest.kt
+@@ -0,0 +1,157 @@
++/*
++ * SPDX-FileCopyrightText: The LineageOS Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package org.lineageos.updater.signedlist
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Assert.fail
++import org.junit.Test
++import org.lineageos.updater.signedlist.SignedListVerifierTest.Companion.NOW
++import java.util.Base64
++
++/**
++ * Host tests for emergency notices. As in [SignedListVerifierTest],
++ * the fixtures were written by the release tooling with the development keys.
++ */
++class SignedDocumentsTest {
++
++    private val verifier = SignedListVerifier(TrustedKeys.development)
++    private val emergencyVerifier = SignedListVerifier(TrustedKeys.emergencyDevelopment)
++
++    private fun fixture(name: String): ByteArray =
++        javaClass.getResourceAsStream("/signedlist/$name")!!.use { it.readBytes() }
++
++    private fun expect(
++        channel: String = "stable",
++        image: String = "o1s_ng",
++        now: Long = NOW,
++        lastSeq: Long = 0,
++        lastSha: String? = null,
++    ) = SignedListVerifier.Expectation(image, channel, now, lastSeq, lastSha, minSeq = 1)
++
++    private fun assertRejected(reason: Reason, verify: () -> Any) {
++        try {
++            verify()
++            fail("expected $reason")
++        } catch (e: SignedListException) {
++            assertEquals(e.message, reason, e.reason)
++        }
++    }
++
++    /** [raw] with [old] replaced by [new] inside the signed payload (the signature stays). */
++    private fun editPayload(raw: ByteArray, old: String, new: String): ByteArray {
++        val envelope = String(raw)
++        val b64 = Regex("\"payload\": \"([^\"]+)\"").find(envelope)!!.groupValues[1]
++        val payload = String(Base64.getDecoder().decode(b64))
++        assertTrue(old in payload)
++        val edited = Base64.getEncoder().encodeToString(payload.replace(old, new).toByteArray())
++        return envelope.replace(b64, edited).toByteArray()
++    }
++
++    @Test
++    fun documentTypesAreNotMixedUp() {
++        // Even with both sets of keys trusted, a list is no notice and a notice no list.
++        val both = SignedListVerifier(TrustedKeys.development + TrustedKeys.emergencyDevelopment)
++        assertRejected(Reason.WRONG_TYPE) {
++            both.verifyEmergency(fixture("stable-ng-seq6.json"), expect())
++        }
++        assertRejected(Reason.WRONG_TYPE) {
++            both.verifyUpdateList(fixture("emergency-ng-seq2.json"), expect())
++        }
++    }
++
++    @Test
++    fun emergencyNoticeIsAccepted() {
++        val document = emergencyVerifier.verifyEmergency(fixture("emergency-ng-seq2.json"), expect())
++        assertEquals(2, document.seq)
++        val notice = document.content
++        assertEquals(EmergencyNotice(setOf("ab".repeat(32)), halt = false, message = "Test notice"), notice)
++        assertTrue(notice.withdraws("ab".repeat(32)))
++        assertFalse(notice.withdraws("cd".repeat(32)))
++        assertEquals(notice, SignedListVerifier.emergencyFromPayload(document.payload))
++    }
++
++    @Test
++    fun haltWithdrawsEverything() {
++        val notice = emergencyVerifier.verifyEmergency(
++            fixture("emergency-ng-seq3-halt.json"), expect(lastSeq = 2)
++        ).content
++        assertTrue(notice.halt)
++        assertNull(notice.message)
++        assertTrue(notice.withdraws("cd".repeat(32)))
++    }
++
++    @Test
++    fun emergencyNoticeNeverExpires() {
++        emergencyVerifier.verifyEmergency(
++            fixture("emergency-ng-seq2.json"), expect(now = NOW + 4000L * 86400)
++        )
++        emergencyVerifier.verifyEmergency(fixture("emergency-ng-seq2.json"), expect(now = 0))
++    }
++
++    @Test
++    fun emergencyNoticeNeedsAnEmergencyKey() {
++        // The metadata keys are not trusted for notices...
++        assertRejected(Reason.UNKNOWN_KEY) {
++            emergencyVerifier.verifyEmergency(fixture("emergency-ng-metadata-key.json"), expect())
++        }
++        // ...also when the notice claims an emergency key's ID...
++        assertRejected(Reason.BAD_SIGNATURE) {
++            emergencyVerifier.verifyEmergency(fixture("emergency-ng-forged-key-id.json"), expect())
++        }
++        // ...and the emergency keys are not trusted where the metadata keys are.
++        assertRejected(Reason.UNKNOWN_KEY) {
++            verifier.verifyEmergency(fixture("emergency-ng-seq2.json"), expect())
++        }
++    }
++
++    @Test
++    fun developmentEmergencyKeyIsNotTrustedOnUserBuilds() {
++        val userVerifier = SignedListVerifier(TrustedKeys.emergencyForBuild(debuggable = false))
++        assertRejected(Reason.UNKNOWN_KEY) {
++            userVerifier.verifyEmergency(fixture("emergency-ng-seq2.json"), expect())
++        }
++    }
++
++    @Test
++    fun replayedOrForeignEmergencyNoticeIsRejected() {
++        val raw = fixture("emergency-ng-seq2.json")
++        assertRejected(Reason.REPLAYED) { emergencyVerifier.verifyEmergency(raw, expect(lastSeq = 3)) }
++        assertRejected(Reason.REPLAYED) {
++            emergencyVerifier.verifyEmergency(raw, expect(lastSeq = 2, lastSha = "0".repeat(64)))
++        }
++        assertRejected(Reason.WRONG_IMAGE) {
++            emergencyVerifier.verifyEmergency(raw, expect(image = "o1s_amtg"))
++        }
++        assertRejected(Reason.WRONG_TYPE) {
++            emergencyVerifier.verifyUpdateList(raw, expect())
++        }
++        assertRejected(Reason.BAD_SIGNATURE) {
++            emergencyVerifier.verifyEmergency(editPayload(raw, "ab", "cd"), expect())
++        }
++    }
++
++    @Test
++    fun storedPayloadsThatDoNotParseGiveNothing() {
++        assertNull(SignedListVerifier.emergencyFromPayload("{}"))
++        assertNull(SignedListVerifier.emergencyFromPayload("not json"))
++        assertNull(SignedListVerifier.emergencyFromPayload("""{"withdrawn":["xyz"]}"""))
++    }
++
++    @Test
++    fun documentUrls() {
++        assertEquals(
++            "https://example.org/v1/o1s_ng/beta.json",
++            UpdateSources.listUrl("https://example.org/", "o1s_ng", Channel.TESTER),
++        )
++        assertEquals(
++            "https://example.org/v1/o1s_ng/emergency.json",
++            UpdateSources.emergencyUrl("https://example.org", "o1s_ng"),
++        )
++    }
++}
+diff --git a/app/src/test/resources/signedlist/emergency-ng-forged-key-id.json b/app/src/test/resources/signedlist/emergency-ng-forged-key-id.json
+new file mode 100644
+index 0000000..dd63da7
+--- /dev/null
++++ b/app/src/test/resources/signedlist/emergency-ng-forged-key-id.json
+@@ -0,0 +1,6 @@
++{
++ "format": 1,
++ "key_id": "test-emergency-2026a",
++ "payload": "eyJmb3JtYXQiOjEsInR5cGUiOiJlbWVyZ2VuY3kiLCJpbWFnZSI6Im8xc19uZyIsInNlcSI6OSwiaXNzdWVkX2F0IjoiMjAyNi0xMS0wOVQwNDo1MzoyMFoiLCJ3aXRoZHJhd24iOltdLCJoYWx0Ijp0cnVlfQ==",
++ "sig": "MEYCIQDf1i0EAdnYruIQ5FbaXDvYsRKGT9nbH6uTgXYdJszqIgIhAPusIsUVI7bO/x4r3nj7Vd78/xIWtQJt4T5HaqN6SqHf"
++}
+diff --git a/app/src/test/resources/signedlist/emergency-ng-metadata-key.json b/app/src/test/resources/signedlist/emergency-ng-metadata-key.json
+new file mode 100644
+index 0000000..ec5e8e1
+--- /dev/null
++++ b/app/src/test/resources/signedlist/emergency-ng-metadata-key.json
+@@ -0,0 +1,6 @@
++{
++ "format": 1,
++ "key_id": "test-meta-2026a",
++ "payload": "eyJmb3JtYXQiOjEsInR5cGUiOiJlbWVyZ2VuY3kiLCJpbWFnZSI6Im8xc19uZyIsInNlcSI6OSwiaXNzdWVkX2F0IjoiMjAyNi0xMS0wOVQwNDo1MzoyMFoiLCJ3aXRoZHJhd24iOltdLCJoYWx0Ijp0cnVlfQ==",
++ "sig": "MEUCIQCtKNPzIbGchigEWYWqus4S9IvRGIZTt0Z1ME0eaci6cQIgNzL+pxhdwId24nb/gIqLyZ31kIDPSo3Lj0H/jjG05d4="
++}
+diff --git a/app/src/test/resources/signedlist/emergency-ng-seq2.json b/app/src/test/resources/signedlist/emergency-ng-seq2.json
+new file mode 100644
+index 0000000..3b85dab
+--- /dev/null
++++ b/app/src/test/resources/signedlist/emergency-ng-seq2.json
+@@ -0,0 +1,6 @@
++{
++ "format": 1,
++ "key_id": "test-emergency-2026a",
++ "payload": "eyJmb3JtYXQiOjEsInR5cGUiOiJlbWVyZ2VuY3kiLCJpbWFnZSI6Im8xc19uZyIsInNlcSI6MiwiaXNzdWVkX2F0IjoiMjAyNi0xMS0wOVQwNDo1MzoyMFoiLCJ3aXRoZHJhd24iOlsiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYmFiYWJhYiJdLCJtZXNzYWdlIjoiVGVzdCBub3RpY2UifQ==",
++ "sig": "MEUCIBmcWnq1ERE44LOztq71S4GgTaTby/PIpHSYlvg7JnZVAiEAyqTgfb1TfEESGjcIfrPiRLYXXWY2tKvTizYTZl63fjE="
++}
+diff --git a/app/src/test/resources/signedlist/emergency-ng-seq3-halt.json b/app/src/test/resources/signedlist/emergency-ng-seq3-halt.json
+new file mode 100644
+index 0000000..ec9a899
+--- /dev/null
++++ b/app/src/test/resources/signedlist/emergency-ng-seq3-halt.json
+@@ -0,0 +1,6 @@
++{
++ "format": 1,
++ "key_id": "test-emergency-2026a",
++ "payload": "eyJmb3JtYXQiOjEsInR5cGUiOiJlbWVyZ2VuY3kiLCJpbWFnZSI6Im8xc19uZyIsInNlcSI6MywiaXNzdWVkX2F0IjoiMjAyNi0xMS0wOVQwNDo1MzoyMFoiLCJ3aXRoZHJhd24iOltdLCJoYWx0Ijp0cnVlfQ==",
++ "sig": "MEUCIQDl63GwxEbnoorrEvL14Qu6dotyKX84xPVh+i5RhoZaEAIgbiL0r4+GW7nnyoEtFIW1ZFYXbYV9K8tIG3HfOcLFT/g="
++}
+-- 
+2.98.0
+

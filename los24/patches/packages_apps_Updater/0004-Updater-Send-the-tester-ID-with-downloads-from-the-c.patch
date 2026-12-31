@@ -1,0 +1,486 @@
+From 7bf49c7a03fa99fd2801164c78cc6066ea5d284e Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Wed, 11 Nov 2026 16:12:48 +0100
+Subject: [PATCH 04/29] Updater: Send the tester ID with downloads from the
+ check server
+
+The check server serves the tester builds as well as the tester list,
+so a tester's download from it carries the tester ID too. It is only
+sent to the check server (or the debug test server), never to GitHub
+and never to a host a download is redirected to.
+
+The check server now answers 403 for a tester ID it does not accept
+and 404 only for a document it does not have. On a 403 the builds
+that were listed for testers are dropped at once.
+
+Builds a tester gets from the check server are marked TEST in the
+list, so they can be told apart from the public releases.
+
+Change-Id: Ie7e7df5b8af9670a630f859e180bed4a11642980
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ README.md                                     |  8 +++++--
+ .../updater/UpdatesScaffoldActivity.kt        |  9 +++++++-
+ .../updater/controller/UpdaterController.java |  6 +++++
+ .../updater/data/UpdatesRepository.kt         | 12 +++++++---
+ .../network/UpdatesNetworkDataSource.kt       | 13 +++++------
+ .../updater/download/DownloadClient.java      | 12 +++++++++-
+ .../download/HttpURLConnectionClient.java     |  8 ++++++-
+ .../updater/signedlist/DownloadChecks.kt      | 15 +++++++++++++
+ .../updater/signedlist/UpdateSources.kt       | 16 ++++++++++----
+ .../lineageos/updater/updates/UpdateItem.kt   |  5 +++++
+ .../updater/updates/state/UpdateItemState.kt  |  1 +
+ .../updates/state/UpdateItemStateMapper.kt    |  5 +++++
+ app/src/main/res/values/strings.xml           |  3 ++-
+ .../updater/download/DownloadClientTest.kt    | 22 ++++++++++++++++++-
+ .../updater/signedlist/SignedDocumentsTest.kt |  8 +++++++
+ 15 files changed, 121 insertions(+), 22 deletions(-)
+
+diff --git a/README.md b/README.md
+index 974e828..055cc42 100644
+--- a/README.md
++++ b/README.md
+@@ -18,7 +18,9 @@ A list is fetched from `<base>/v1/<image>/<channel>.json`, where `<image>` is
+ `<ro.lineage.device>_<ro.updater.variant>` (for example `o1s_ng`), so each
+ variant is only offered its own builds. Channels: `stable` (static files in the
+ project's GitHub repository) and `beta` (shown as "Tester": the check server,
+-which needs a tester ID sent in the `X-Era-Id` header). On debuggable builds the
++which needs a tester ID sent in the `X-Era-Id` header; it answers 403 when it
++does not accept the ID, and the tester builds are then dropped). The channel
++and the tester ID are set in the preferences. On debuggable builds the
+ `lineage.updater.test_base_uri` property replaces `<base>` (HTTPS, or plain
+ HTTP to 127.0.0.1/localhost for a test server reached through `adb reverse`).
+ 
+@@ -52,7 +54,9 @@ an entry's URL is not on the allowlist, or anything is malformed.
+ releases (and GitHub's asset hosts it redirects to; the tester channel also
+ allows the check server), stop at the listed size and must match the listed
+ SHA-256 before Android's own OTA signature check runs. Every redirect of a
+-download is checked against the same rules.
++download is checked against the same rules. A tester's downloads from the
++check server carry the tester ID as well; it is never sent to GitHub or to a
++host a download is redirected to.
+ 
+ Once the accepted list has expired, the builds from it can no longer be
+ downloaded or installed until a current list is accepted. Changing the channel
+diff --git a/app/src/main/java/org/lineageos/updater/UpdatesScaffoldActivity.kt b/app/src/main/java/org/lineageos/updater/UpdatesScaffoldActivity.kt
+index 6ad6485..a8c4d5d 100644
+--- a/app/src/main/java/org/lineageos/updater/UpdatesScaffoldActivity.kt
++++ b/app/src/main/java/org/lineageos/updater/UpdatesScaffoldActivity.kt
+@@ -55,6 +55,7 @@ import org.lineageos.updater.data.Update
+ import org.lineageos.updater.data.UpdateStatus
+ import org.lineageos.updater.deviceinfo.DeviceInfoBanner
+ import org.lineageos.updater.preferences.PreferencesActivity
++import org.lineageos.updater.signedlist.Channel
+ import org.lineageos.updater.updates.UpdateList
+ import org.lineageos.updater.updates.action.AlertDialogState
+ import org.lineageos.updater.updates.action.UpdateActionDialog
+@@ -322,16 +323,22 @@ private fun UpdatesActionPane(
+     val streamUpdatesEnabled by userPreferencesRepository.streamUpdatesFlow.collectAsState(
+         initial = true,
+     )
++    val channel by userPreferencesRepository.channelFlow.collectAsState(
++        initial = Channel.STABLE,
++    )
+ 
+     val updateItems = remember(
+         updates,
+         updaterController,
+         networkState,
+         streamUpdatesEnabled,
++        channel,
+         controllerStateVersion,
+     ) {
+         val controller = updaterController ?: return@remember emptyList()
+-        val mapper = UpdateItemStateMapper(context, controller, streamUpdatesEnabled)
++        val mapper = UpdateItemStateMapper(
++            context, controller, streamUpdatesEnabled, channel == Channel.TESTER,
++        )
+         updates.mapNotNull { update ->
+             controller.getUpdate(update.downloadId)?.let {
+                 mapper.map(it, networkState)
+diff --git a/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java b/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
+index 3e3dfda..b89ef82 100644
+--- a/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
++++ b/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
+@@ -48,6 +48,7 @@ public class UpdaterController {
+     private final Context mContext;
+     private final UpdatesLocalDataSource mUpdatesLocalDataSource;
+     private final AppStateRepository mAppStateRepository;
++    private final UserPreferencesRepository mUserPreferencesRepository;
+ 
+     private final PowerManager.WakeLock mWakeLock;
+ 
+@@ -71,6 +72,7 @@ public class UpdaterController {
+                 new UpdatesLocalDataSource(UpdatesDatabase.getInstance(context).updateDao());
+         mAppStateRepository =
+                 ((UpdaterApplication) context.getApplicationContext()).getAppStateRepository();
++        mUserPreferencesRepository = userPreferencesRepository;
+         mDownloadRoot = Utils.getDownloadPath(context);
+         PowerManager powerManager = context.getSystemService(PowerManager.class);
+         mWakeLock = powerManager.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Updater:wakelock");
+@@ -431,6 +433,8 @@ public class UpdaterController {
+                     .setUseDuplicateLinks(true)
+                     .setUrlFilter(DownloadChecks::isAllowedRedirect)
+                     .setMaxBytes(entry.mUpdate.getFileSize())
++                    .setTesterId(DownloadChecks.testerIdFor(
++                            entry.mUpdate.getDownloadUrl(), mUserPreferencesRepository))
+                     .build();
+         } catch (IOException | IllegalArgumentException exception) {
+             Log.e(TAG, "Could not build download client", exception);
+@@ -485,6 +489,8 @@ public class UpdaterController {
+                         .setUseDuplicateLinks(true)
+                         .setUrlFilter(DownloadChecks::isAllowedRedirect)
+                         .setMaxBytes(update.getFileSize())
++                        .setTesterId(DownloadChecks.testerIdFor(
++                                update.getDownloadUrl(), mUserPreferencesRepository))
+                         .build();
+             } catch (IOException | IllegalArgumentException exception) {
+                 Log.e(TAG, "Could not build download client", exception);
+diff --git a/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt b/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
+index 3b454e7..cdef49d 100644
+--- a/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
++++ b/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
+@@ -93,10 +93,16 @@ class UpdatesRepository(
+ 
+         // null = no list published yet: keep everything. An empty signed list
+         // withdraws every build it no longer lists (handled below).
+-        val networkUpdates = withContext(Dispatchers.IO) {
+-            networkDataSource.fetchUpdates()?.map { it.toUpdate() }?.filter {
+-                filterUpdates(it) && emergency?.withdraws(it.downloadId) != true
++        val networkUpdates = try {
++            withContext(Dispatchers.IO) {
++                networkDataSource.fetchUpdates()?.map { it.toUpdate() }?.filter {
++                    filterUpdates(it) && emergency?.withdraws(it.downloadId) != true
++                }
+             }
++        } catch (e: UpdateCheckException) {
++            // A tester whose ID is no longer accepted loses the tester builds at once.
++            if (e.kind == UpdateCheckException.Kind.TESTER_ID_REJECTED) removeListedUpdates()
++            throw e
+         } ?: return System.currentTimeMillis()
+ 
+         val networkIds = networkUpdates.map { it.downloadId }.toSet()
+diff --git a/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt b/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt
+index ea801fd..d7e8848 100644
+--- a/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt
++++ b/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt
+@@ -184,14 +184,11 @@ class UpdatesNetworkDataSource(
+             .build()
+ 
+         return client.newCall(request).execute().use { response ->
+-            if (response.code == 404) {
+-                if (testerId != null) {
+-                    // The check server answers 404 for unknown IDs and missing documents alike.
+-                    throw UpdateCheckException(
+-                        UpdateCheckException.Kind.TESTER_ID_REJECTED, "HTTP 404 for $url"
+-                    )
+-                }
+-                return null
++            if (response.code == 404) return null
++            if (response.code == 403 && testerId != null) {
++                throw UpdateCheckException(
++                    UpdateCheckException.Kind.TESTER_ID_REJECTED, "HTTP 403 for $url"
++                )
+             }
+             if (!response.isSuccessful) {
+                 throw IOException("Unexpected HTTP status: ${response.code}")
+diff --git a/app/src/main/java/org/lineageos/updater/download/DownloadClient.java b/app/src/main/java/org/lineageos/updater/download/DownloadClient.java
+index c029de8..fae5835 100644
+--- a/app/src/main/java/org/lineageos/updater/download/DownloadClient.java
++++ b/app/src/main/java/org/lineageos/updater/download/DownloadClient.java
+@@ -52,6 +52,7 @@ public interface DownloadClient {
+         private boolean mUseDuplicateLinks;
+         private Predicate<String> mUrlFilter;
+         private long mMaxBytes;
++        private String mTesterId;
+ 
+         public DownloadClient build() throws IOException {
+             if (mUrl == null) {
+@@ -64,7 +65,7 @@ public interface DownloadClient {
+                 throw new IllegalArgumentException("Download URL not allowed: " + mUrl);
+             }
+             return new HttpURLConnectionClient(mUrl, mDestination, mProgressListener, mCallback,
+-                    mUseDuplicateLinks, mUrlFilter, mMaxBytes);
++                    mUseDuplicateLinks, mUrlFilter, mMaxBytes, mTesterId);
+         }
+ 
+         public Builder setUrl(String url) {
+@@ -101,6 +102,15 @@ public interface DownloadClient {
+             return this;
+         }
+ 
++        /**
++         * Send {@code testerId} (if not null) with the request to the download URL.
++         * It is not sent to hosts the download is redirected to.
++         */
++        public Builder setTesterId(String testerId) {
++            mTesterId = testerId;
++            return this;
++        }
++
+         /** Fail the download if the file grows beyond {@code maxBytes} (0 = no limit). */
+         public Builder setMaxBytes(long maxBytes) {
+             mMaxBytes = maxBytes;
+diff --git a/app/src/main/java/org/lineageos/updater/download/HttpURLConnectionClient.java b/app/src/main/java/org/lineageos/updater/download/HttpURLConnectionClient.java
+index 3d3a09b..4ff50a9 100644
+--- a/app/src/main/java/org/lineageos/updater/download/HttpURLConnectionClient.java
++++ b/app/src/main/java/org/lineageos/updater/download/HttpURLConnectionClient.java
+@@ -7,6 +7,8 @@ package org.lineageos.updater.download;
+ import android.os.SystemClock;
+ import android.util.Log;
+ 
++import org.lineageos.updater.signedlist.UpdateSources;
++
+ import java.io.File;
+ import java.io.FileOutputStream;
+ import java.io.IOException;
+@@ -54,8 +56,12 @@ public class HttpURLConnectionClient implements DownloadClient {
+             DownloadClient.ProgressListener progressListener,
+             DownloadClient.DownloadCallback callback,
+             boolean useDuplicateLinks, Predicate<String> urlFilter,
+-            long maxBytes) throws IOException {
++            long maxBytes, String testerId) throws IOException {
+         mClient = (HttpURLConnection) new URL(url).openConnection();
++        if (testerId != null) {
++            // Only this first connection gets it; see changeClientUrl().
++            mClient.setRequestProperty(UpdateSources.TESTER_ID_HEADER, testerId);
++        }
+         mDestination = destination;
+         mProgressListener = progressListener;
+         mCallback = callback;
+diff --git a/app/src/main/java/org/lineageos/updater/signedlist/DownloadChecks.kt b/app/src/main/java/org/lineageos/updater/signedlist/DownloadChecks.kt
+index a928c75..805d072 100644
+--- a/app/src/main/java/org/lineageos/updater/signedlist/DownloadChecks.kt
++++ b/app/src/main/java/org/lineageos/updater/signedlist/DownloadChecks.kt
+@@ -6,7 +6,9 @@
+ package org.lineageos.updater.signedlist
+ 
+ import android.util.Log
++import kotlinx.coroutines.runBlocking
+ import org.lineageos.updater.data.Update
++import org.lineageos.updater.data.UserPreferencesRepository
+ import org.lineageos.updater.deviceinfo.DeviceInfoUtils
+ import java.io.File
+ import java.security.MessageDigest
+@@ -24,6 +26,19 @@ object DownloadChecks {
+     @JvmStatic
+     fun testOrigin(): String? = testBaseUrl()?.let { UpdateSources.originOf(it) }
+ 
++    /**
++     * The tester ID to send along when downloading [url], or null. Only a
++     * tester's downloads from the check server carry it; it never goes to
++     * GitHub or to a host a download is redirected to.
++     */
++    @JvmStatic
++    fun testerIdFor(url: String, preferences: UserPreferencesRepository): String? = runBlocking {
++        preferences.getTesterId().takeIf {
++            it.isNotEmpty() && preferences.getChannel() == Channel.TESTER &&
++                    UpdateSources.isCheckServer(url, testOrigin())
++        }
++    }
++
+     /**
+      * Whether a download may start at, or be redirected to, [url]. Lists were
+      * already checked per channel; this is the union of what any channel allows.
+diff --git a/app/src/main/java/org/lineageos/updater/signedlist/UpdateSources.kt b/app/src/main/java/org/lineageos/updater/signedlist/UpdateSources.kt
+index 07547b2..56d1b43 100644
+--- a/app/src/main/java/org/lineageos/updater/signedlist/UpdateSources.kt
++++ b/app/src/main/java/org/lineageos/updater/signedlist/UpdateSources.kt
+@@ -61,6 +61,17 @@ object UpdateSources {
+     private fun documentUrl(baseUrl: String, image: String, name: String) =
+         "${baseUrl.trimEnd('/')}/v1/$image/$name.json"
+ 
++    /**
++     * Whether [url] is on the check server (or on the debug test server
++     * [testOrigin]). Only such URLs get the tester ID.
++     */
++    fun isCheckServer(url: String, testOrigin: String?): Boolean {
++        val uri = parse(url) ?: return false
++        if (testOrigin != null && originOf(url) == testOrigin) return true
++        return uri.scheme == "https" && (uri.port == -1 || uri.port == 443) &&
++                uri.host == parse(TESTER_BASE_URL)?.host
++    }
++
+     /**
+      * Checks a debug base URL: HTTPS anywhere, or plain HTTP to this device only
+      * (for a test server reached through `adb reverse`).
+@@ -110,10 +121,7 @@ object UpdateSources {
+                         !path.contains("/../") && !path.contains("/./") &&
+                         path.length > RELEASE_DOWNLOAD_PATH.length
+             }
+-            if (channel == Channel.TESTER) {
+-                return uri.host == parse(TESTER_BASE_URL)?.host
+-            }
+-            return false
++            return channel == Channel.TESTER && isCheckServer(url, testOrigin)
+         }
+ 
+         /** A URL a download was redirected to. */
+diff --git a/app/src/main/java/org/lineageos/updater/updates/UpdateItem.kt b/app/src/main/java/org/lineageos/updater/updates/UpdateItem.kt
+index f9c3fed..10fc663 100644
+--- a/app/src/main/java/org/lineageos/updater/updates/UpdateItem.kt
++++ b/app/src/main/java/org/lineageos/updater/updates/UpdateItem.kt
+@@ -61,6 +61,7 @@ fun UpdateItem(
+     modifier: Modifier = Modifier,
+ ) {
+     val context = LocalContext.current
++    val testBuildLabel = stringResource(R.string.list_test_build)
+     Column(
+         modifier = modifier
+             .fillMaxWidth()
+@@ -73,6 +74,10 @@ fun UpdateItem(
+                 override val summary = {
+                     buildString {
+                         append(state.buildVersion)
++                        if (state.isTestBuild) {
++                            append(" • ")
++                            append(testBuildLabel)
++                        }
+                         if (state.status.isNotEmpty()) {
+                             append(" • ")
+                             append(state.status)
+diff --git a/app/src/main/java/org/lineageos/updater/updates/state/UpdateItemState.kt b/app/src/main/java/org/lineageos/updater/updates/state/UpdateItemState.kt
+index 5a95c6a..1d5f5ba 100644
+--- a/app/src/main/java/org/lineageos/updater/updates/state/UpdateItemState.kt
++++ b/app/src/main/java/org/lineageos/updater/updates/state/UpdateItemState.kt
+@@ -15,6 +15,7 @@ data class UpdateItemState(
+     val buildDate: String,
+     val buildVersion: String,
+     val status: String,
++    val isTestBuild: Boolean = false,
+ 
+     val fileSize: String,
+     val androidUpdateInfo: String,
+diff --git a/app/src/main/java/org/lineageos/updater/updates/state/UpdateItemStateMapper.kt b/app/src/main/java/org/lineageos/updater/updates/state/UpdateItemStateMapper.kt
+index 90a36bb..d89f88c 100644
+--- a/app/src/main/java/org/lineageos/updater/updates/state/UpdateItemStateMapper.kt
++++ b/app/src/main/java/org/lineageos/updater/updates/state/UpdateItemStateMapper.kt
+@@ -24,6 +24,7 @@ class UpdateItemStateMapper(
+     private val context: Context,
+     private val updaterController: UpdaterController,
+     private val streamUpdatesEnabled: Boolean,
++    private val isTesterChannel: Boolean,
+ ) {
+ 
+     fun map(update: Update, networkState: NetworkState): UpdateItemState {
+@@ -174,6 +175,10 @@ class UpdateItemStateMapper(
+                 update.version,
+             ),
+             status = state.titleRes?.let { context.getString(it) } ?: "",
++            // What a tester gets from the check server is a test build; public
++            // releases are on GitHub.
++            isTestBuild = isTesterChannel &&
++                    update.downloadUrl?.startsWith("https://github.com/") == false,
+             fileSize = Formatter.formatShortFileSize(context, update.fileSize),
+             androidUpdateInfo = when {
+                 update.isMajorUpgrade -> listOfNotNull(
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 8e30cc6..ed03b37 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -74,7 +74,7 @@
+     <string name="updates_check_unverified">The update list couldn\'t be verified, so it was ignored. Try again later.</string>
+     <string name="updates_check_not_configured">This build can\'t check for updates because it doesn\'t say which edition it is.</string>
+     <string name="updates_check_tester_id_missing">Enter your tester ID in the update preferences to use the tester channel.</string>
+-    <string name="updates_check_tester_id_rejected">The tester ID wasn\'t accepted. Check it in the update preferences.</string>
++    <string name="updates_check_tester_id_rejected">The tester ID wasn\'t accepted, so test builds are no longer offered. Check it in the update preferences.</string>
+ 
+     <!-- Emergency notice -->
+     <string name="emergency_withdrawn_title">Update withdrawn</string>
+@@ -94,6 +94,7 @@
+     <string name="tester_id_invalid">A tester ID is era_ followed by 32 characters (0–9, a–f).</string>
+     <string name="tester_id_summary_set">Set</string>
+     <string name="tester_id_summary_not_set">Not set. Needed for the tester channel.</string>
++    <string name="list_test_build">TEST</string>
+     <string name="header_last_updates_check_time">Last checked: <xliff:g id="time" example="01:23">%1$s</xliff:g></string>
+     <string name="header_last_updates_check">Last checked: <xliff:g id="date" example="Jan 12">%1$s</xliff:g> (<xliff:g id="time" example="01:23">%2$s</xliff:g>)</string>
+ 
+diff --git a/app/src/test/java/org/lineageos/updater/download/DownloadClientTest.kt b/app/src/test/java/org/lineageos/updater/download/DownloadClientTest.kt
+index e230243..e559217 100644
+--- a/app/src/test/java/org/lineageos/updater/download/DownloadClientTest.kt
++++ b/app/src/test/java/org/lineageos/updater/download/DownloadClientTest.kt
+@@ -27,6 +27,9 @@ class DownloadClientTest {
+     private lateinit var base: String
+     private val body = ByteArray(100_000) { (it % 251).toByte() }
+ 
++    /** The tester ID header (or null) of each request, in order. */
++    private val testerIdsSeen = Collections.synchronizedList(mutableListOf<String?>())
++
+     @Before
+     fun startServer() {
+         server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+@@ -35,6 +38,7 @@ class DownloadClientTest {
+         redirect("/hop", "/file")
+         redirect("/loop", "/loop")
+         server.createContext("/file") { exchange ->
++            testerIdsSeen += exchange.requestHeaders.getFirst("X-Era-Id")
+             exchange.sendResponseHeaders(200, body.size.toLong())
+             exchange.responseBody.use { it.write(body) }
+         }
+@@ -46,6 +50,7 @@ class DownloadClientTest {
+ 
+     private fun redirect(from: String, to: String) {
+         server.createContext(from) { exchange ->
++            testerIdsSeen += exchange.requestHeaders.getFirst("X-Era-Id")
+             exchange.responseHeaders.add("Location", base + to)
+             exchange.sendResponseHeaders(302, -1)
+             exchange.close()
+@@ -53,7 +58,12 @@ class DownloadClientTest {
+     }
+ 
+     /** Downloads [path]; returns the downloaded bytes, or null if the download failed. */
+-    private fun download(path: String, maxBytes: Long = 0, filter: (String) -> Boolean): ByteArray? {
++    private fun download(
++        path: String,
++        maxBytes: Long = 0,
++        testerId: String? = null,
++        filter: (String) -> Boolean,
++    ): ByteArray? {
+         val file = File.createTempFile("download", ".bin").apply { deleteOnExit() }
+         val done = CountDownLatch(1)
+         var succeeded = false
+@@ -72,6 +82,7 @@ class DownloadClientTest {
+             })
+             .setUrlFilter(filter)
+             .setMaxBytes(maxBytes)
++            .setTesterId(testerId)
+             .build()
+             .start()
+         assertTrue("download did not end", done.await(20, TimeUnit.SECONDS))
+@@ -94,6 +105,15 @@ class DownloadClientTest {
+         assertEquals(listOf("$base/start", "$base/hop", "$base/file"), seen.toList())
+     }
+ 
++    @Test
++    fun testerIdOnlyGoesToTheFirstHost() {
++        assertNotNull(download("/start", testerId = "test-id") { true })
++        assertEquals(listOf("test-id", null, null), testerIdsSeen.toList())
++        testerIdsSeen.clear()
++        assertNotNull(download("/file") { true })
++        assertEquals(listOf(null), testerIdsSeen.toList())
++    }
++
+     @Test
+     fun redirectLoopEnds() {
+         assertNull(download("/loop") { true })
+diff --git a/app/src/test/java/org/lineageos/updater/signedlist/SignedDocumentsTest.kt b/app/src/test/java/org/lineageos/updater/signedlist/SignedDocumentsTest.kt
+index 0519c25..0681458 100644
+--- a/app/src/test/java/org/lineageos/updater/signedlist/SignedDocumentsTest.kt
++++ b/app/src/test/java/org/lineageos/updater/signedlist/SignedDocumentsTest.kt
+@@ -153,5 +153,13 @@ class SignedDocumentsTest {
+             "https://example.org/v1/o1s_ng/emergency.json",
+             UpdateSources.emergencyUrl("https://example.org", "o1s_ng"),
+         )
++        val checkServer = UpdateSources.TESTER_BASE_URL + "/v1/files/f.zip"
++        assertTrue(UpdateSources.isCheckServer(checkServer, null))
++        assertFalse(UpdateSources.isCheckServer(checkServer.replace("https://", "http://"), null))
++        assertFalse(UpdateSources.isCheckServer("https://github.com/x/y/releases/download/t/f.zip", null))
++        assertFalse(UpdateSources.isCheckServer("http://127.0.0.1:8080/v1/files/f.zip", null))
++        assertTrue(
++            UpdateSources.isCheckServer("http://127.0.0.1:8080/v1/files/f.zip", "http://127.0.0.1:8080")
++        )
+     }
+ }
+-- 
+2.98.0
+

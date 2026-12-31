@@ -1,0 +1,77 @@
+From a29ee40bfd17af5433a9de4d645329657b155bb4 Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Thu, 19 Nov 2026 08:12:43 +0100
+Subject: [PATCH 21/29] Updater: Take down the notification of a forgotten
+ download
+
+When a finished download was forgotten because its update was no
+longer offered (withdrawn or no longer listed, other channel, its list
+no longer trusted), its "Download completed" notification stayed. The
+service shows that notification and then stops, so the status change
+of the forgotten update reached nobody who could take it down. A
+paused download's notification stayed the same way.
+
+Forgetting such an update now takes down the notification itself, but
+only when the notification shown is the one of that update: a
+notification of another update stays.
+
+Change-Id: I4a51a840c525e8510bdcce55cc590bd98cf5b764
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../updater/controller/UpdaterController.java |  1 +
+ .../updater/controller/UpdaterService.java    | 20 +++++++++++++++++++
+ 2 files changed, 21 insertions(+)
+
+diff --git a/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java b/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
+index 4ce9b5c..834f72f 100644
+--- a/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
++++ b/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
+@@ -683,6 +683,7 @@ public class UpdaterController {
+                     .build();
+         }
+         Log.d(TAG, "No longer offered, forgetting the download of " + downloadId);
++        UpdaterService.cancelNotificationOf(mContext, downloadId);
+         notifyUpdateChange(downloadId);
+     }
+ 
+diff --git a/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java b/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java
+index 5a78766..8592db0 100644
+--- a/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java
++++ b/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java
+@@ -16,6 +16,7 @@ import android.os.Binder;
+ import android.os.Bundle;
+ import android.os.IBinder;
+ import android.os.ServiceSpecificException;
++import android.service.notification.StatusBarNotification;
+ import android.text.format.Formatter;
+ import android.util.Log;
+ 
+@@ -301,6 +302,25 @@ public class UpdaterService extends Service {
+         }
+     }
+ 
++    /**
++     * Takes down the notification of the update with this ID, if that is the one
++     * shown. For an update that is forgotten while it is not downloading: the
++     * service has usually stopped since it showed "Download completed", so the
++     * status change no longer reaches it. A notification of another update is
++     * left alone.
++     */
++    static void cancelNotificationOf(Context context, String downloadId) {
++        NotificationManager notificationManager =
++                context.getSystemService(NotificationManager.class);
++        for (StatusBarNotification shown : notificationManager.getActiveNotifications()) {
++            if (shown.getId() == NOTIFICATION_ID && shown.getTag() == null
++                    && downloadId.equals(shown.getNotification().extras
++                            .getString(UpdaterController.EXTRA_DOWNLOAD_ID))) {
++                notificationManager.cancel(NOTIFICATION_ID);
++            }
++        }
++    }
++
+     /** Whether the notification currently belongs to an update other than this one. */
+     private boolean isNotificationOfOtherUpdate(String downloadId) {
+         String shown = mNotificationBuilder.getExtras()
+-- 
+2.98.0
+

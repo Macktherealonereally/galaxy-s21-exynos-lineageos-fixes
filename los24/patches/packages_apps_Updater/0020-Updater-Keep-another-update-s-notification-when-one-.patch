@@ -1,0 +1,129 @@
+From b874d499c4a22696bb4cdf7254cd95d293c463ec Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Sat, 14 Nov 2026 16:24:23 +0100
+Subject: [PATCH 20/29] Updater: Keep another update's notification when one is
+ forgotten
+
+Review follow-up to "Forget a download when its update is no longer
+offered":
+
+- The service took down its notification on every DELETED status. Now that
+  an update that is not downloading can get that status, the notification
+  of a different update (a download that is still running) was dropped
+  with it. The service leaves it alone when it belongs to another update.
+- Updates the server no longer lists go through the same forgetUpdate()
+  step. Before, a finished download kept its state in the controller and
+  a running one went on writing to a deleted file.
+- After a verification, only notify if the entry is still the current one.
+- Comment wording: a file may still verify if it was unlinked after the
+  check opened it.
+
+Change-Id: I69c76380ce01c37c8893bbaddae90c59db287039
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../updater/controller/UpdaterController.java     | 14 +++++++++-----
+ .../updater/controller/UpdaterService.java        | 14 ++++++++++++++
+ .../lineageos/updater/data/UpdatesRepository.kt   | 15 ++++++++++-----
+ 3 files changed, 33 insertions(+), 10 deletions(-)
+
+diff --git a/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java b/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
+index e8bd92b..4ce9b5c 100644
+--- a/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
++++ b/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
+@@ -276,8 +276,9 @@ public class UpdaterController {
+                         && verifyPackage(file);
+                 boolean stillWanted;
+                 synchronized (entry) {
+-                    // Deleted or forgotten while it was checked: a file that is
+-                    // already unlinked still verifies, so keep that state.
++                    // Deleted or forgotten while it was checked: a file that was
++                    // unlinked after the check opened it may still verify, so keep
++                    // that state.
+                     stillWanted = entry.mUpdate.getStatus() == UpdateStatus.VERIFYING;
+                     if (stillWanted && verified) {
+                         entry.mUpdate = entry.mUpdate.withStatus(UpdateStatus.VERIFIED);
+@@ -298,7 +299,10 @@ public class UpdaterController {
+                     }
+                 }
+                 mVerifyingUpdates.remove(downloadId);
+-                notifyUpdateChange(downloadId);
++                // The receivers look the entry up again; it may be gone by now.
++                if (mDownloads.get(downloadId) == entry) {
++                    notifyUpdateChange(downloadId);
++                }
+             }
+         }).start();
+     }
+@@ -652,8 +656,8 @@ public class UpdaterController {
+     /**
+      * Forgets what was downloaded of the update with this ID, because it is no
+      * longer offered (withdrawn, other channel, its list no longer trusted). A
+-     * running download is stopped. The caller deletes the file and the stored
+-     * entry. Without this, a finished or paused download would keep its state
++     * running download is stopped, which also deletes its file and stored entry;
++     * otherwise the caller deletes them. Without this, a finished or paused download would keep its state
+      * here and show "Install" or "Resume" once the update is offered again, with
+      * its file gone.
+      */
+diff --git a/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java b/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java
+index a1ebee8..5a78766 100644
+--- a/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java
++++ b/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java
+@@ -100,6 +100,13 @@ public class UpdaterService extends Service {
+                 String downloadId = intent.getStringExtra(UpdaterController.EXTRA_DOWNLOAD_ID);
+                 if (UpdaterController.ACTION_UPDATE_STATUS.equals(intent.getAction())) {
+                     Update update = mUpdaterController.getUpdate(downloadId);
++                    if (update != null && update.getStatus() == UpdateStatus.DELETED
++                            && isNotificationOfOtherUpdate(downloadId)) {
++                        // Deleted or no longer offered: leave the notification of the
++                        // other update alone, its download may still be running.
++                        tryStopSelf();
++                        return;
++                    }
+                     setNotificationTitle(update);
+                     Bundle extras = new Bundle();
+                     extras.putString(UpdaterController.EXTRA_DOWNLOAD_ID, downloadId);
+@@ -294,6 +301,13 @@ public class UpdaterService extends Service {
+         }
+     }
+ 
++    /** Whether the notification currently belongs to an update other than this one. */
++    private boolean isNotificationOfOtherUpdate(String downloadId) {
++        String shown = mNotificationBuilder.getExtras()
++                .getString(UpdaterController.EXTRA_DOWNLOAD_ID);
++        return shown != null && !shown.equals(downloadId);
++    }
++
+     private void handleUpdateStatusChange(Update update) {
+         switch (update.getStatus()) {
+             case DELETED: {
+diff --git a/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt b/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
+index 33a0cf5..a44ff1e 100644
+--- a/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
++++ b/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
+@@ -172,12 +172,17 @@ class UpdatesRepository(
+                     }
+                     localDataSource.addUpdate(update)
+                 }
++            }
+ 
+-                // Delete temp files and DB entries for updates no longer advertised by the server.
+-                localUpdates.values.filter {
+-                    it.downloadId !in networkIds && it.downloadId != Update.LOCAL_ID &&
+-                            it.downloadUrl != null
+-                }.forEach {
++            // Updates no longer advertised by the server: their downloads first (a
++            // running one would store its entry again), then the files and DB entries.
++            val delisted = localUpdates.values.filter {
++                it.downloadId !in networkIds && it.downloadId != Update.LOCAL_ID &&
++                        it.downloadUrl != null
++            }
++            withContext(Dispatchers.Main) { delisted.forEach { forgetUpdate(it.downloadId) } }
++            withContext(Dispatchers.IO) {
++                delisted.forEach {
+                     it.file?.delete()
+                     localDataSource.removeUpdate(it.downloadId)
+                 }
+-- 
+2.98.0
+

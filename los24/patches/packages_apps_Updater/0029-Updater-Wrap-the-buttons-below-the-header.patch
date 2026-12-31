@@ -1,0 +1,47 @@
+From 0d7b0c7b5ac3fd15003c5b000b880c609cce6637 Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Thu, 31 Dec 2026 08:58:24 +0100
+Subject: [PATCH 29/29] Updater: Wrap the buttons below the header
+
+With a large font and display size, "Report issues" got one letter per line.
+Let a button move to the next line if it doesn't fit. The default look does
+not change.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Change-Id: I95bff38f7ee176f45a26179382cb1fba9e271942
+---
+ .../updater/deviceinfo/actions/DeviceInfoActionButtons.kt  | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/app/src/main/java/org/lineageos/updater/deviceinfo/actions/DeviceInfoActionButtons.kt b/app/src/main/java/org/lineageos/updater/deviceinfo/actions/DeviceInfoActionButtons.kt
+index 90d2618..9d04b80 100644
+--- a/app/src/main/java/org/lineageos/updater/deviceinfo/actions/DeviceInfoActionButtons.kt
++++ b/app/src/main/java/org/lineageos/updater/deviceinfo/actions/DeviceInfoActionButtons.kt
+@@ -8,7 +8,8 @@ package org.lineageos.updater.deviceinfo.actions
+ import android.content.Intent
+ import androidx.compose.foundation.background
+ import androidx.compose.foundation.layout.Arrangement
+-import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.ExperimentalLayoutApi
++import androidx.compose.foundation.layout.FlowRow
+ import androidx.compose.foundation.layout.fillMaxWidth
+ import androidx.compose.foundation.layout.padding
+ import androidx.compose.material3.ButtonDefaults
+@@ -30,11 +31,13 @@ import com.android.settingslib.spa.framework.theme.SettingsTheme
+ import org.lineageos.updater.R
+ import org.lineageos.updater.deviceinfo.DeviceInfoUtils
+ 
++@OptIn(ExperimentalLayoutApi::class)
+ @Composable
+ fun DeviceInfoActionButtons(modifier: Modifier = Modifier) {
+     val context = LocalContext.current
+ 
+-    Row(
++    // Moves a button to the next line if it doesn't fit (large font or display size).
++    FlowRow(
+         modifier = modifier
+             .fillMaxWidth()
+             .clip(
+-- 
+2.98.0
+

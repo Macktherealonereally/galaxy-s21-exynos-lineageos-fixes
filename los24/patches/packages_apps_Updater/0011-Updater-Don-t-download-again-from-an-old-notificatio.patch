@@ -1,0 +1,41 @@
+From f1930876458e1fe861fb6a1455a4058755fb33ec Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Thu, 12 Nov 2026 18:33:58 +0100
+Subject: [PATCH 11/29] Updater: Don't download again from an old notification
+
+The Download action of the "new update" notification started a fresh
+download even when the update had been downloaded in the app in the
+meantime. Resume a download that was started, and do nothing when the
+file is already there.
+
+Change-Id: I3fc93cb74513fc64f51dfc756eb698d232ec3c3b
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../updater/controller/UpdaterController.java         | 11 ++++++++++-
+ 1 file changed, 10 insertions(+), 1 deletion(-)
+
+diff --git a/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java b/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
+index 759adae..bd64a9b 100644
+--- a/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
++++ b/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
+@@ -473,7 +473,16 @@ public class UpdaterController {
+             for (Update update : mUpdatesLocalDataSource.getUpdates()) {
+                 if (update.getDownloadId().equals(downloadId) && InstallUtils.canInstall(update)) {
+                     addUpdate(update, true);
+-                    mContext.getMainExecutor().execute(() -> startDownload(downloadId));
++                    mContext.getMainExecutor().execute(() -> {
++                        // The notification can be older than what was done in the app since.
++                        Update known = getUpdate(downloadId);
++                        int status = known == null ? -1 : known.getStatus().getPersistentStatus();
++                        if (status == 0) {
++                            startDownload(downloadId);
++                        } else if (status == 1) {
++                            resumeDownload(downloadId);
++                        }
++                    });
+                 }
+             }
+         }).start();
+-- 
+2.98.0
+

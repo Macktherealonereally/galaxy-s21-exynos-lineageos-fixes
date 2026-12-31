@@ -1,0 +1,150 @@
+From 38cc4ca34a67001b19e3b148f7201cf1e9d461f9 Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Thu, 12 Nov 2026 18:19:16 +0100
+Subject: [PATCH 08/29] Updater: Send a neutral User-Agent
+
+The platform's default User-Agent names the phone model and the build.
+Send a fixed one with every request: update lists, emergency notices
+and downloads, also to the hosts a download is redirected to.
+
+Change-Id: I3fabcf1be1fc1a8c328cefda219a04edeb47f5a6
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ README.md                                             |  3 ++-
+ .../data/source/network/UpdatesNetworkDataSource.kt   |  1 +
+ .../updater/download/HttpURLConnectionClient.java     |  2 ++
+ .../updater/download/SingleRangeHttpFetcher.kt        |  3 ++-
+ .../org/lineageos/updater/signedlist/UpdateSources.kt |  6 ++++++
+ .../lineageos/updater/download/DownloadClientTest.kt  | 11 +++++++++++
+ 6 files changed, 24 insertions(+), 2 deletions(-)
+
+diff --git a/README.md b/README.md
+index c9c1ee4..d535b54 100644
+--- a/README.md
++++ b/README.md
+@@ -56,7 +56,8 @@ allows the check server), stop at the listed size and must match the listed
+ SHA-256 before Android's own OTA signature check runs. Every redirect of a
+ download is checked against the same rules. A tester's downloads from the
+ check server carry the tester ID as well; it is never sent to GitHub or to a
+-host a download is redirected to.
++host a download is redirected to. All requests carry a fixed User-Agent that
++names neither the phone nor the build.
+ 
+ Once the accepted list has expired, the builds from it can no longer be
+ downloaded or installed until a current list is accepted. Changing the channel
+diff --git a/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt b/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt
+index d7e8848..481b74c 100644
+--- a/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt
++++ b/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt
+@@ -180,6 +180,7 @@ class UpdatesNetworkDataSource(
+     private fun fetch(url: String, testerId: String?): ByteArray? {
+         val request = Request.Builder()
+             .url(url)
++            .header("User-Agent", UpdateSources.USER_AGENT)
+             .apply { testerId?.let { header(UpdateSources.TESTER_ID_HEADER, it) } }
+             .build()
+ 
+diff --git a/app/src/main/java/org/lineageos/updater/download/HttpURLConnectionClient.java b/app/src/main/java/org/lineageos/updater/download/HttpURLConnectionClient.java
+index 4ff50a9..aefb9e6 100644
+--- a/app/src/main/java/org/lineageos/updater/download/HttpURLConnectionClient.java
++++ b/app/src/main/java/org/lineageos/updater/download/HttpURLConnectionClient.java
+@@ -58,6 +58,7 @@ public class HttpURLConnectionClient implements DownloadClient {
+             boolean useDuplicateLinks, Predicate<String> urlFilter,
+             long maxBytes, String testerId) throws IOException {
+         mClient = (HttpURLConnection) new URL(url).openConnection();
++        mClient.setRequestProperty("User-Agent", UpdateSources.USER_AGENT);
+         if (testerId != null) {
+             // Only this first connection gets it; see changeClientUrl().
+             mClient.setRequestProperty(UpdateSources.TESTER_ID_HEADER, testerId);
+@@ -207,6 +208,7 @@ public class HttpURLConnectionClient implements DownloadClient {
+             String range = mClient.getRequestProperty("Range");
+             mClient.disconnect();
+             mClient = (HttpURLConnection) newUrl.openConnection();
++            mClient.setRequestProperty("User-Agent", UpdateSources.USER_AGENT);
+             // Every further redirect must come back to handleDuplicateLinks() to be checked.
+             mClient.setInstanceFollowRedirects(false);
+             if (range != null) {
+diff --git a/app/src/main/java/org/lineageos/updater/download/SingleRangeHttpFetcher.kt b/app/src/main/java/org/lineageos/updater/download/SingleRangeHttpFetcher.kt
+index 51d2481..31eab92 100644
+--- a/app/src/main/java/org/lineageos/updater/download/SingleRangeHttpFetcher.kt
++++ b/app/src/main/java/org/lineageos/updater/download/SingleRangeHttpFetcher.kt
+@@ -8,6 +8,7 @@ package org.lineageos.updater.download
+ import android.util.Log
+ import okhttp3.OkHttpClient
+ import okhttp3.Request
++import org.lineageos.updater.signedlist.UpdateSources
+ import java.io.IOException
+ import java.net.HttpURLConnection
+ import java.util.concurrent.TimeUnit
+@@ -24,7 +25,7 @@ class SingleRangeHttpFetcher(private val url: String) {
+         val request = Request.Builder()
+             .url(url)
+             .header("Range", "bytes=$offset-$endOffset")
+-            .header("User-Agent", System.getProperty("http.agent")!!)
++            .header("User-Agent", UpdateSources.USER_AGENT)
+             .build()
+ 
+         client.newCall(request).execute().use { response ->
+diff --git a/app/src/main/java/org/lineageos/updater/signedlist/UpdateSources.kt b/app/src/main/java/org/lineageos/updater/signedlist/UpdateSources.kt
+index 56d1b43..0e2f580 100644
+--- a/app/src/main/java/org/lineageos/updater/signedlist/UpdateSources.kt
++++ b/app/src/main/java/org/lineageos/updater/signedlist/UpdateSources.kt
+@@ -28,6 +28,12 @@ object UpdateSources {
+     /** File name (without .json) of the emergency notice of an image. */
+     const val EMERGENCY_NAME = "emergency"
+ 
++    /**
++     * Sent as User-Agent with every request. The platform's default names the
++     * phone model and the build.
++     */
++    const val USER_AGENT = "Updater"
++
+     /** Header that carries the tester ID to the check server. */
+     const val TESTER_ID_HEADER = "X-Era-Id"
+ 
+diff --git a/app/src/test/java/org/lineageos/updater/download/DownloadClientTest.kt b/app/src/test/java/org/lineageos/updater/download/DownloadClientTest.kt
+index e559217..185619c 100644
+--- a/app/src/test/java/org/lineageos/updater/download/DownloadClientTest.kt
++++ b/app/src/test/java/org/lineageos/updater/download/DownloadClientTest.kt
+@@ -27,6 +27,9 @@ class DownloadClientTest {
+     private lateinit var base: String
+     private val body = ByteArray(100_000) { (it % 251).toByte() }
+ 
++    /** The User-Agent of each request, in order. */
++    private val userAgentsSeen = Collections.synchronizedList(mutableListOf<String?>())
++
+     /** The tester ID header (or null) of each request, in order. */
+     private val testerIdsSeen = Collections.synchronizedList(mutableListOf<String?>())
+ 
+@@ -38,6 +41,7 @@ class DownloadClientTest {
+         redirect("/hop", "/file")
+         redirect("/loop", "/loop")
+         server.createContext("/file") { exchange ->
++            userAgentsSeen += exchange.requestHeaders.getFirst("User-Agent")
+             testerIdsSeen += exchange.requestHeaders.getFirst("X-Era-Id")
+             exchange.sendResponseHeaders(200, body.size.toLong())
+             exchange.responseBody.use { it.write(body) }
+@@ -50,6 +54,7 @@ class DownloadClientTest {
+ 
+     private fun redirect(from: String, to: String) {
+         server.createContext(from) { exchange ->
++            userAgentsSeen += exchange.requestHeaders.getFirst("User-Agent")
+             testerIdsSeen += exchange.requestHeaders.getFirst("X-Era-Id")
+             exchange.responseHeaders.add("Location", base + to)
+             exchange.sendResponseHeaders(302, -1)
+@@ -114,6 +119,12 @@ class DownloadClientTest {
+         assertEquals(listOf(null), testerIdsSeen.toList())
+     }
+ 
++    @Test
++    fun noRequestNamesThePhone() {
++        assertNotNull(download("/start") { true })
++        assertEquals(listOf("Updater", "Updater", "Updater"), userAgentsSeen.toList())
++    }
++
+     @Test
+     fun redirectLoopEnds() {
+         assertNull(download("/loop") { true })
+-- 
+2.98.0
+

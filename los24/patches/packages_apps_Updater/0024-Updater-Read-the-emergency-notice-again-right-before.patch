@@ -1,0 +1,101 @@
+From e549e84ba83a1c65b1915bc4a72424275e6b2d3f Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Thu, 19 Nov 2026 09:03:34 +0100
+Subject: [PATCH 24/29] Updater: Read the emergency notice again right before
+ builds are stored
+
+A check that fetched the emergency notice before an overlapping check
+stored a newer one could store a build that the newer notice withdraws
+again: the withdrawal ran outside the lock, and the merge filtered the
+list with the notice the check had read at its start. The screen, the
+download and the install refuse such a build anyway, and the next check
+removes it, but it should not come back at all.
+
+So the withdrawn builds are now dropped under the same lock as the
+builds of a distrusted list, with the notice stored at that moment, and
+the merge reads the stored notice again under the lock right before it
+stores the list's builds, as it already does for the list's key.
+
+Change-Id: If2c44e7c13f8be1e5a743499794130b27512f323
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../updater/data/UpdatesRepository.kt         | 43 ++++++++++---------
+ 1 file changed, 23 insertions(+), 20 deletions(-)
+
+diff --git a/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt b/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
+index 011ed2c..98b8cc4 100644
+--- a/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
++++ b/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
+@@ -127,27 +127,28 @@ class UpdatesRepository(
+         if (!networkMonitor.currentNetworkState.isOnline) return null
+         val source = source()
+ 
+-        val emergency = withContext(Dispatchers.IO) {
++        withContext(Dispatchers.IO) {
+             // First, so that what follows is checked against the keys still trusted.
+             networkDataSource.refreshOverride()
+             networkDataSource.refreshEmergency()
+-            appStateRepository.getEmergency()
+         }
+-        // Builds from a list whose key is no longer trusted go at once as well. Under
+-        // the lock, so that an overlapping check can't store them again meanwhile.
+-        val image = DeviceInfoUtils.image
+-        if (image != null) {
+-            sourceMutex.withLock {
+-                if (source() == source &&
+-                    appStateRepository.isSignedListDistrusted(image, source.first)
+-                ) {
+-                    removeListedUpdates()
+-                }
++        // Builds from a list whose key is no longer trusted go at once, and so do
++        // withdrawn builds (a running download is stopped), whatever happens to the
++        // update list below. Under the lock, so that an overlapping check can't
++        // store them again meanwhile; the merge below checks both again. The
++        // emergency notice is the one stored now: it may be newer than this
++        // check's own.
++        sourceMutex.withLock {
++            val image = DeviceInfoUtils.image
++            if (image != null && source() == source &&
++                appStateRepository.isSignedListDistrusted(image, source.first)
++            ) {
++                removeListedUpdates()
++            }
++            appStateRepository.getEmergency()?.let { emergency ->
++                removeListedUpdates { emergency.withdraws(it.downloadId) }
+             }
+         }
+-        // Withdrawn builds go at once (a running download is stopped), whatever
+-        // happens to the update list below.
+-        if (emergency != null) removeListedUpdates { emergency.withdraws(it.downloadId) }
+ 
+         val localUpdates = withContext(Dispatchers.IO) {
+             localDataSource.getUpdates()
+@@ -173,11 +174,7 @@ class UpdatesRepository(
+             }
+             throw e
+         } ?: return System.currentTimeMillis()
+-        val networkUpdates = list.updates.map { it.toUpdate() }.filter {
+-            filterUpdates(it) && emergency?.withdraws(it.downloadId) != true
+-        }
+-
+-        val networkIds = networkUpdates.map { it.downloadId }.toSet()
++        val listedUpdates = list.updates.map { it.toUpdate() }.filter { filterUpdates(it) }
+ 
+         sourceMutex.withLock {
+             if (source() != source) {
+@@ -194,6 +191,12 @@ class UpdatesRepository(
+                             "during the check, not used",
+                 )
+             }
++            // Likewise a newer emergency notice: the builds it withdraws were
++            // dropped by the check that stored it and must not come back here.
++            val emergency = appStateRepository.getEmergency()
++            val networkUpdates =
++                listedUpdates.filterNot { emergency?.withdraws(it.downloadId) == true }
++            val networkIds = networkUpdates.map { it.downloadId }.toSet()
+ 
+             if (notify) {
+                 networkUpdates.filter { it.downloadId !in localUpdates }.maxByOrNull { it.timestamp }
+-- 
+2.98.0
+

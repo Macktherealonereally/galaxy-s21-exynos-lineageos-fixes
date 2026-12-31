@@ -1,0 +1,141 @@
+From 3cec0332c4e1ec95ec79839185a0f9c2c26bf51e Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Sat, 14 Nov 2026 12:21:59 +0100
+Subject: [PATCH 19/29] Updater: Forget a download when its update is no longer
+ offered
+
+When a notice withdraws an update, or the channel changes, the repository
+deletes the file and the stored entry. The download controller only got to
+know about it while the download was running. A finished or paused download
+kept its state there, so the update showed "Install" or "Resume" with no
+file behind it once it was offered again (seen on the phone: withdraw a
+downloaded build, lift the notice).
+
+The controller now resets such an entry to the state it has after "Delete".
+An update that is being verified at that moment keeps the reset state: the
+check still passes on a file that is already unlinked.
+
+Change-Id: I4d4ece23f54c1ff9d8a1afca4872ec186ad4d8d8
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../lineageos/updater/UpdaterApplication.kt   |  5 +-
+ .../updater/controller/UpdaterController.java | 50 +++++++++++++++++--
+ .../updater/data/UpdatesRepository.kt         |  9 ++--
+ 3 files changed, 54 insertions(+), 10 deletions(-)
+
+diff --git a/app/src/main/java/org/lineageos/updater/UpdaterApplication.kt b/app/src/main/java/org/lineageos/updater/UpdaterApplication.kt
+index cb42bb6..ab0d2e3 100644
+--- a/app/src/main/java/org/lineageos/updater/UpdaterApplication.kt
++++ b/app/src/main/java/org/lineageos/updater/UpdaterApplication.kt
+@@ -45,9 +45,8 @@ class UpdaterApplication : Application() {
+             localDataSource = localDataSource,
+             userPreferencesRepository = userPreferencesRepository,
+             appStateRepository = appStateRepository,
+-            stopDownload = { downloadId ->
+-                val controller = UpdaterController.getInstance(this)
+-                if (controller.isDownloading(downloadId)) controller.cancelDownload(downloadId)
++            forgetUpdate = { downloadId ->
++                UpdaterController.getInstance(this).forgetUpdate(downloadId)
+             },
+         )
+     }
+diff --git a/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java b/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
+index b7ebfc9..e8bd92b 100644
+--- a/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
++++ b/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
+@@ -272,12 +272,21 @@ public class UpdaterController {
+                 Update update = entry.mUpdate;
+                 File file = update.getFile();
+                 // The listed size and SHA-256 first, then Android's own OTA signature check.
+-                if (file.exists() && DownloadChecks.matchesListedFile(update, file)
+-                        && verifyPackage(file)) {
+-                    file.setReadable(true, false);
+-                    synchronized (entry) {
++                boolean verified = file.exists() && DownloadChecks.matchesListedFile(update, file)
++                        && verifyPackage(file);
++                boolean stillWanted;
++                synchronized (entry) {
++                    // Deleted or forgotten while it was checked: a file that is
++                    // already unlinked still verifies, so keep that state.
++                    stillWanted = entry.mUpdate.getStatus() == UpdateStatus.VERIFYING;
++                    if (stillWanted && verified) {
+                         entry.mUpdate = entry.mUpdate.withStatus(UpdateStatus.VERIFIED);
+                     }
++                }
++                if (!stillWanted) {
++                    Log.d(TAG, "No longer wanted, dropping the verification of " + downloadId);
++                } else if (verified) {
++                    file.setReadable(true, false);
+                     mUpdatesLocalDataSource.changeStatus(downloadId, UpdateStatus.VERIFIED);
+                 } else {
+                     mUpdatesLocalDataSource.removeUpdate(downloadId);
+@@ -640,6 +649,39 @@ public class UpdaterController {
+         tryReleaseWakelock();
+     }
+ 
++    /**
++     * Forgets what was downloaded of the update with this ID, because it is no
++     * longer offered (withdrawn, other channel, its list no longer trusted). A
++     * running download is stopped. The caller deletes the file and the stored
++     * entry. Without this, a finished or paused download would keep its state
++     * here and show "Install" or "Resume" once the update is offered again, with
++     * its file gone.
++     */
++    public void forgetUpdate(String downloadId) {
++        if (isDownloading(downloadId)) {
++            cancelDownload(downloadId);
++            return;
++        }
++        DownloadEntry entry = mDownloads.get(downloadId);
++        if (entry == null || isInstallingUpdate(downloadId) || isWaitingForReboot(downloadId)) {
++            // Nothing is kept, or the installer still reads this entry.
++            return;
++        }
++        synchronized (entry) {
++            if (entry.mUpdate.getStatus().getPersistentStatus() == 0) {
++                return;
++            }
++            // The same state as after "Delete": the entry stays, so broadcasts that
++            // are still on their way find it.
++            entry.mUpdate = entry.mUpdate.toBuilder()
++                    .setStatus(UpdateStatus.DELETED)
++                    .setProgress(0)
++                    .build();
++        }
++        Log.d(TAG, "No longer offered, forgetting the download of " + downloadId);
++        notifyUpdateChange(downloadId);
++    }
++
+     public List<Update> getUpdates() {
+         List<Update> updates = new ArrayList<>();
+         for (DownloadEntry entry : mDownloads.values()) {
+diff --git a/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt b/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
+index bf9090a..33a0cf5 100644
+--- a/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
++++ b/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
+@@ -31,8 +31,11 @@ class UpdatesRepository(
+     private val localDataSource: UpdatesLocalDataSource,
+     private val userPreferencesRepository: UserPreferencesRepository,
+     private val appStateRepository: AppStateRepository,
+-    /** Stops the download of the update with this ID, if one is running. */
+-    private val stopDownload: (String) -> Unit,
++    /**
++     * Stops the download of the update with this ID, if one is running, and drops
++     * the state the download controller keeps for it.
++     */
++    private val forgetUpdate: (String) -> Unit,
+ ) {
+     /**
+      * Held while the channel or tester ID changes and while a check stores its
+@@ -73,7 +76,7 @@ class UpdatesRepository(
+             localDataSource.getUpdates().filter { it.downloadId != Update.LOCAL_ID && only(it) }
+         }
+         // First the downloads: a running one would store its entry again.
+-        withContext(Dispatchers.Main) { listed.forEach { stopDownload(it.downloadId) } }
++        withContext(Dispatchers.Main) { listed.forEach { forgetUpdate(it.downloadId) } }
+         withContext(Dispatchers.IO) {
+             listed.forEach {
+                 it.file?.delete()
+-- 
+2.98.0
+

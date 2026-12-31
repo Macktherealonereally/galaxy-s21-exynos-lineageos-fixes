@@ -1,0 +1,257 @@
+From 285ae1ee4f624a7e8343aed218d3da4d9fdb687f Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Thu, 12 Nov 2026 18:18:51 +0100
+Subject: [PATCH 07/29] Updater: Don't let a running check undo a channel
+ change
+
+A check that was running while the channel or the tester ID changed
+could store the builds of the old channel again after they had been
+dropped, and the check for the new channel was skipped because one was
+already running.
+
+* Drop the result of a check when the channel or tester ID is no
+  longer what it was when the check started.
+* Run one more check after the running one when a check was asked for
+  in the meantime.
+* Stop the download of a build that is dropped, so it can't store its
+  entry again.
+
+Change-Id: I82fa4c663e05a8f0813906f4018720a20942e03d
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ README.md                                     |   3 +-
+ .../lineageos/updater/UpdaterApplication.kt   |   5 +
+ .../org/lineageos/updater/UpdatesViewModel.kt |  11 +-
+ .../updater/data/UpdatesRepository.kt         | 100 ++++++++++++------
+ 4 files changed, 82 insertions(+), 37 deletions(-)
+
+diff --git a/README.md b/README.md
+index 055cc42..c9c1ee4 100644
+--- a/README.md
++++ b/README.md
+@@ -60,7 +60,8 @@ host a download is redirected to.
+ 
+ Once the accepted list has expired, the builds from it can no longer be
+ downloaded or installed until a current list is accepted. Changing the channel
+-or the tester ID drops the builds that were listed for the old one.
++or the tester ID drops the builds that were listed for the old one and stops
++their downloads; a check that was running during the change is thrown away.
+ 
+ An entry with `"major": true` is a major upgrade the developer explicitly
+ released for this build: it is offered and installable even though its
+diff --git a/app/src/main/java/org/lineageos/updater/UpdaterApplication.kt b/app/src/main/java/org/lineageos/updater/UpdaterApplication.kt
+index b50aaa7..cb42bb6 100644
+--- a/app/src/main/java/org/lineageos/updater/UpdaterApplication.kt
++++ b/app/src/main/java/org/lineageos/updater/UpdaterApplication.kt
+@@ -10,6 +10,7 @@ import com.android.settingslib.spa.framework.common.SettingsPageProviderReposito
+ import com.android.settingslib.spa.framework.common.SpaEnvironment
+ import com.android.settingslib.spa.framework.common.SpaEnvironmentFactory
+ import kotlinx.coroutines.MainScope
++import org.lineageos.updater.controller.UpdaterController
+ import org.lineageos.updater.data.AppStateRepository
+ import org.lineageos.updater.data.UpdatesRepository
+ import org.lineageos.updater.data.UserPreferencesRepository
+@@ -44,6 +45,10 @@ class UpdaterApplication : Application() {
+             localDataSource = localDataSource,
+             userPreferencesRepository = userPreferencesRepository,
+             appStateRepository = appStateRepository,
++            stopDownload = { downloadId ->
++                val controller = UpdaterController.getInstance(this)
++                if (controller.isDownloading(downloadId)) controller.cancelDownload(downloadId)
++            },
+         )
+     }
+ 
+diff --git a/app/src/main/java/org/lineageos/updater/UpdatesViewModel.kt b/app/src/main/java/org/lineageos/updater/UpdatesViewModel.kt
+index f0fd2dc..bae1c36 100644
+--- a/app/src/main/java/org/lineageos/updater/UpdatesViewModel.kt
++++ b/app/src/main/java/org/lineageos/updater/UpdatesViewModel.kt
+@@ -104,8 +104,16 @@ class UpdatesViewModel(
+         }
+     }
+ 
++    // A check was asked for while one was running, for example because the
++    // channel changed: the running one may answer for the old channel.
++    private var checkAgain = false
++
+     fun fetchUpdates() {
+-        if (_uiState.value.isCheckingForUpdates) return
++        if (_uiState.value.isCheckingForUpdates) {
++            checkAgain = true
++            return
++        }
++        checkAgain = false
+ 
+         viewModelScope.launch {
+             _uiState.update {
+@@ -131,6 +139,7 @@ class UpdatesViewModel(
+                     )
+                 }
+             }
++            if (checkAgain) fetchUpdates()
+         }
+     }
+ }
+diff --git a/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt b/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
+index 7abcdad..98a6bdc 100644
+--- a/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
++++ b/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
+@@ -8,6 +8,8 @@ package org.lineageos.updater.data
+ import android.util.Log
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.flow.Flow
++import kotlinx.coroutines.sync.Mutex
++import kotlinx.coroutines.sync.withLock
+ import kotlinx.coroutines.withContext
+ import org.lineageos.updater.data.source.local.UpdatesLocalDataSource
+ import org.lineageos.updater.data.source.network.UpdateCheckException
+@@ -28,12 +30,20 @@ class UpdatesRepository(
+     private val localDataSource: UpdatesLocalDataSource,
+     private val userPreferencesRepository: UserPreferencesRepository,
+     private val appStateRepository: AppStateRepository,
++    /** Stops the download of the update with this ID, if one is running. */
++    private val stopDownload: (String) -> Unit,
+ ) {
++    /**
++     * Held while the channel or tester ID changes and while a check stores its
++     * result, so a check that ran across a change can't bring the old builds back.
++     */
++    private val sourceMutex = Mutex()
++
+     fun observeLocalUpdates(): Flow<List<Update>> = localDataSource.observeUpdates()
+ 
+     /** Selects [channel]. Builds listed for the previous channel are dropped. */
+-    suspend fun setChannel(channel: Channel) {
+-        if (channel == userPreferencesRepository.getChannel()) return
++    suspend fun setChannel(channel: Channel) = sourceMutex.withLock {
++        if (channel == userPreferencesRepository.getChannel()) return@withLock
+         removeListedUpdates()
+         userPreferencesRepository.setChannel(channel)
+     }
+@@ -42,19 +52,28 @@ class UpdatesRepository(
+      * Stores [id] if it is a valid tester ID (or empty, to clear it). Builds
+      * listed for the previous ID are dropped.
+      */
+-    suspend fun setTesterId(id: String): Boolean {
++    suspend fun setTesterId(id: String): Boolean = sourceMutex.withLock {
+         val previous = userPreferencesRepository.getTesterId()
+-        if (!userPreferencesRepository.setTesterId(id)) return false
++        if (!userPreferencesRepository.setTesterId(id)) return@withLock false
+         if (userPreferencesRepository.getTesterId() != previous) removeListedUpdates()
+-        return true
++        true
+     }
+ 
+-    private suspend fun removeListedUpdates(
+-        only: (Update) -> Boolean = { true },
+-    ) = withContext(Dispatchers.IO) {
+-        localDataSource.getUpdates().filter { it.downloadId != Update.LOCAL_ID && only(it) }.forEach {
+-            it.file?.delete()
+-            localDataSource.removeUpdate(it.downloadId)
++    /** What decides which list is fetched. */
++    private suspend fun source() =
++        userPreferencesRepository.getChannel() to userPreferencesRepository.getTesterId()
++
++    private suspend fun removeListedUpdates(only: (Update) -> Boolean = { true }) {
++        val listed = withContext(Dispatchers.IO) {
++            localDataSource.getUpdates().filter { it.downloadId != Update.LOCAL_ID && only(it) }
++        }
++        // First the downloads: a running one would store its entry again.
++        withContext(Dispatchers.Main) { listed.forEach { stopDownload(it.downloadId) } }
++        withContext(Dispatchers.IO) {
++            listed.forEach {
++                it.file?.delete()
++                localDataSource.removeUpdate(it.downloadId)
++            }
+         }
+     }
+ 
+@@ -64,12 +83,14 @@ class UpdatesRepository(
+      * actually changes. The emergency notice is refreshed on the way.
+      *
+      * @param notify post a notification if a new update is found (for background checks).
+-     * @return the timestamp of the fetch, or null if skipped due to no network.
++     * @return the timestamp of the fetch, or null if skipped: no network, or the channel
++     *   or tester ID changed while the check ran (its result is then dropped).
+      * @throws IOException on network or HTTP errors.
+      * @throws UpdateCheckException if the update list can't be used (unsigned, expired...).
+      */
+     suspend fun fetchUpdates(notify: Boolean = false): Long? {
+         if (!networkMonitor.currentNetworkState.isOnline) return null
++        val source = source()
+ 
+         val emergency = withContext(Dispatchers.IO) {
+             networkDataSource.refreshEmergency()
+@@ -101,37 +122,46 @@ class UpdatesRepository(
+             }
+         } catch (e: UpdateCheckException) {
+             // A tester whose ID is no longer accepted loses the tester builds at once.
+-            if (e.kind == UpdateCheckException.Kind.TESTER_ID_REJECTED) removeListedUpdates()
++            if (e.kind == UpdateCheckException.Kind.TESTER_ID_REJECTED) {
++                sourceMutex.withLock { if (source() == source) removeListedUpdates() }
++            }
+             throw e
+         } ?: return System.currentTimeMillis()
+ 
+         val networkIds = networkUpdates.map { it.downloadId }.toSet()
+ 
+-        if (notify) {
+-            networkUpdates.filter { it.downloadId !in localUpdates }.maxByOrNull { it.timestamp }
+-                ?.let { notificationHelper.showNewUpdatesNotification(it) }
+-        }
++        sourceMutex.withLock {
++            if (source() != source) {
++                Log.i(TAG, "Channel or tester ID changed during the check, dropping its result")
++                return null
++            }
+ 
+-        withContext(Dispatchers.IO) {
+-            // Merge local state into each network update and upsert into the DB.
+-            // Room's observeUpdates() Flow will emit automatically if anything changed.
+-            networkUpdates.forEach { networkUpdate ->
+-                val local = localUpdates[networkUpdate.downloadId]
+-                val update = if (local != null && local.status.persistentStatus > 0) {
+-                    networkUpdate.copy(status = local.status, file = local.file)
+-                } else {
+-                    networkUpdate
+-                }
+-                localDataSource.addUpdate(update)
++            if (notify) {
++                networkUpdates.filter { it.downloadId !in localUpdates }.maxByOrNull { it.timestamp }
++                    ?.let { notificationHelper.showNewUpdatesNotification(it) }
+             }
+ 
+-            // Delete temp files and DB entries for updates no longer advertised by the server.
+-            localUpdates.values.filter {
+-                it.downloadId !in networkIds && it.downloadId != Update.LOCAL_ID &&
+-                        it.downloadUrl != null
+-            }.forEach {
+-                it.file?.delete()
+-                localDataSource.removeUpdate(it.downloadId)
++            withContext(Dispatchers.IO) {
++                // Merge local state into each network update and upsert into the DB.
++                // Room's observeUpdates() Flow will emit automatically if anything changed.
++                networkUpdates.forEach { networkUpdate ->
++                    val local = localUpdates[networkUpdate.downloadId]
++                    val update = if (local != null && local.status.persistentStatus > 0) {
++                        networkUpdate.copy(status = local.status, file = local.file)
++                    } else {
++                        networkUpdate
++                    }
++                    localDataSource.addUpdate(update)
++                }
++
++                // Delete temp files and DB entries for updates no longer advertised by the server.
++                localUpdates.values.filter {
++                    it.downloadId !in networkIds && it.downloadId != Update.LOCAL_ID &&
++                            it.downloadUrl != null
++                }.forEach {
++                    it.file?.delete()
++                    localDataSource.removeUpdate(it.downloadId)
++                }
+             }
+         }
+ 
+-- 
+2.98.0
+

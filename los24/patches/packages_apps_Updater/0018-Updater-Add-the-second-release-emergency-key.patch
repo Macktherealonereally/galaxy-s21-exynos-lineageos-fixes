@@ -1,0 +1,32 @@
+From dee38227cce7110c5a0f2f0cbf51f50b085f23b7 Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Sat, 14 Nov 2026 08:32:22 +0100
+Subject: [PATCH 18/29] Updater: Add the second release emergency key
+
+emergency-2026b, the key to continue with if emergency-2026a ever has
+to be distrusted with the override key.
+
+Change-Id: I2996c802a55d12ed7aa11cc4f4a241f567b4783e
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../main/java/org/lineageos/updater/signedlist/TrustedKeys.kt | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt b/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt
+index a8742df..6f0f11e 100644
+--- a/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt
++++ b/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt
+@@ -69,6 +69,10 @@ object TrustedKeys {
+             "emergency-2026a",
+             "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEBr4rVPZoC3HpQ3g8uRpDBF4vwGffaQUkWHx27YUxTY5qP2Sp1FhnDmC9t4hpwonNrgyOR0TmI64OEX+nwYm3kw==",
+         ),
++        TrustedKey(
++            "emergency-2026b",
++            "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEL7PVUxrc65HKWJp/Yj1H+N6+xDIU166mfm2XaINoGhNFju9BOdcYPMutg0rYOV7NQ+TYa/sVKeaQYb44uEirvQ==",
++        ),
+         // END EMERGENCY RELEASE KEYS
+     )
+ 
+-- 
+2.98.0
+

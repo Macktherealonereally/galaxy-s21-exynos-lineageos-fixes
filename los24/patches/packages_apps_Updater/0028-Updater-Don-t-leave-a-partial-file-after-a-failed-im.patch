@@ -1,0 +1,110 @@
+From 4da088a4aaa15537aea940884a509ccda002e5ea Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Wed, 30 Dec 2026 14:46:49 +0100
+Subject: [PATCH 28/29] Updater: Don't leave a partial file after a failed
+ import
+
+If copying the picked file failed (storage full, USB drive removed), up to
+2 GB stayed in the download folder until the next import. Delete it, really
+stop copying when the import is stopped, and don't show the result dialog
+on a finished activity.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Change-Id: I1817ce1fffffc8848bd24599322585030dfee80e
+---
+ .../org/lineageos/updater/UpdateImporter.java | 59 ++++++++++++-------
+ 1 file changed, 37 insertions(+), 22 deletions(-)
+
+diff --git a/app/src/main/java/org/lineageos/updater/UpdateImporter.java b/app/src/main/java/org/lineageos/updater/UpdateImporter.java
+index f63194c..c93b65e 100644
+--- a/app/src/main/java/org/lineageos/updater/UpdateImporter.java
++++ b/app/src/main/java/org/lineageos/updater/UpdateImporter.java
+@@ -73,7 +73,7 @@ public class UpdateImporter {
+ 
+                 final Update update = buildLocalUpdate(importedFile);
+                 addUpdate(update);
+-                activity.runOnUiThread(() -> callbacks.onImportCompleted(update));
++                notifyCompleted(update);
+             } catch (Exception e) {
+                 Log.e(TAG, "Failed to import update package", e);
+                 // Do not store invalid update
+@@ -81,40 +81,55 @@ public class UpdateImporter {
+                     importedFile.delete();
+                 }
+ 
+-                activity.runOnUiThread(() -> callbacks.onImportCompleted(null));
++                notifyCompleted(null);
+             }
+         });
+         workingThread.start();
+         return true;
+     }
+ 
++    private void notifyCompleted(Update update) {
++        activity.runOnUiThread(() -> {
++            // The result is shown in a dialog, which needs a living activity
++            if (!activity.isFinishing() && !activity.isDestroyed()) {
++                callbacks.onImportCompleted(update);
++            }
++        });
++    }
++
+     @SuppressLint("SetWorldReadable")
+     @SuppressWarnings("ResultOfMethodCallIgnored")
+     private File importFile(Uri uri) throws IOException {
+-        final ParcelFileDescriptor parcelDescriptor = activity.getContentResolver()
+-                .openFileDescriptor(uri, "r");
+-        if (parcelDescriptor == null) {
+-            throw new IOException("Failed to obtain fileDescriptor");
+-        }
+-
+-        final FileInputStream iStream = new FileInputStream(parcelDescriptor
+-                .getFileDescriptor());
+         final File downloadDir = Utils.getDownloadPath(activity);
+         final File outFile = new File(downloadDir, FILE_NAME);
+-        if (outFile.exists()) {
+-            outFile.delete();
+-        }
+-        final FileOutputStream oStream = new FileOutputStream(outFile);
+ 
+-        int read;
+-        final byte[] buffer = new byte[4096];
+-        while ((read = iStream.read(buffer)) > 0) {
+-            oStream.write(buffer, 0, read);
++        try (ParcelFileDescriptor parcelDescriptor = activity.getContentResolver()
++                .openFileDescriptor(uri, "r")) {
++            if (parcelDescriptor == null) {
++                throw new IOException("Failed to obtain fileDescriptor");
++            }
++
++            if (outFile.exists()) {
++                outFile.delete();
++            }
++
++            try (FileInputStream iStream = new FileInputStream(
++                         parcelDescriptor.getFileDescriptor());
++                 FileOutputStream oStream = new FileOutputStream(outFile)) {
++                int read;
++                final byte[] buffer = new byte[4096];
++                while ((read = iStream.read(buffer)) > 0) {
++                    if (Thread.currentThread().isInterrupted()) {
++                        throw new IOException("Import was stopped");
++                    }
++                    oStream.write(buffer, 0, read);
++                }
++            } catch (IOException | RuntimeException e) {
++                // Storage full, USB drive removed, import stopped: don't leave a partial copy
++                outFile.delete();
++                throw e;
++            }
+         }
+-        oStream.flush();
+-        oStream.close();
+-        iStream.close();
+-        parcelDescriptor.close();
+ 
+         outFile.setReadable(true, false);
+ 
+-- 
+2.98.0
+

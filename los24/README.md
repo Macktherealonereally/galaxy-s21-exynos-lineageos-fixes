@@ -1,16 +1,15 @@
-# LineageOS 24 for the Galaxy S21 Exynos (o1s): source of build 20261229
+# LineageOS 24 for the Galaxy S21 Exynos (o1s): source of build 20261231
 
-Everything needed to rebuild `lineage-24.0-20261229` (NG, MTG and AMTG) for the SM-G991B. The NG file is dated 20261227; it
-was built from the same source (only `vendor/amtg` changed after it, which NG does not use).
+Everything needed to rebuild `lineage-24.0-20261231` (NG, MTG and AMTG) for the SM-G991B.
 
 | | |
 |---|---|
-| `lineage-24.0-20261229.xml` | The full manifest: all 1261 projects, pinned to what the release was built from |
+| `lineage-24.0-20261231.xml` | The full manifest: all 1261 projects, pinned to what the release was built from |
 | `patches/` | Our changes to projects we have no fork of. Each folder has a `BASE` file: project, start commit, resulting git tree |
 | `apply-patches.sh` | Applies the patches and checks every result against that git tree |
 | `vendor_o1s-fonts/` | Optional fonts (Inter and Manrope, OFL-1.1), copied to `vendor/o1s-fonts` by the script |
 
-Projects we do have a fork of carry the tag `lineage-24.0-20261229`: device, common, kernel, `hardware/samsung`,
+Projects we do have a fork of carry the tag `lineage-24.0-20261231`: device, common, kernel, `hardware/samsung`,
 `lineage-sdk`, Settings, SetupWizard, Aperture, `vendor/mack-apps` and `vendor/amtg`.
 
 ## Get the source
@@ -19,8 +18,8 @@ You need the [normal LineageOS build setup](https://wiki.lineageos.org/devices/)
 
 ```bash
 repo init -u https://github.com/LineageOS/android.git -b lineage-24.0 --git-lfs -g default,gapps
-cp lineage-24.0-20261229.xml .repo/manifests/
-repo init -m lineage-24.0-20261229.xml
+cp lineage-24.0-20261231.xml .repo/manifests/
+repo init -m lineage-24.0-20261231.xml
 repo sync -c -j4
 /path/to/this/folder/apply-patches.sh "$PWD"
 ```
@@ -51,6 +50,27 @@ Google's apps are not part of this source. `vendor/gapps` comes from MindTheGapp
 makefiles and a script with pinned checksums.
 
 ## Fixes that are new in this version
+
+- **4:2:2 videos kept the decoder busy** (`patches/hardware_samsung_slsi-linaro_codec2`): the chip decodes 4:2:2 (HEVC,
+  VP9), but codec2 has no colour format for the result and retried forever. It now refuses these videos.
+- **Time until full** (kernel, `sec_battery_ttf.c`): the estimate used a fixed current per charger type and the full design
+  capacity. It now uses the measured current if charging is slow, and the usable capacity.
+- **SIM 2 slot on the SIMs page** (Settings, `universal2100-common`): Settings has a new tile category,
+  `com.android.settings.category.ia.sims`, and EsimSlotSwitch uses it.
+- **AMTG without Lineage Phone** (`vendor/amtg`): Google Phone replaces it.
+- **Updater** (`patches/packages_apps_Updater`): large text no longer breaks the header and its buttons, and a failed
+  "Install local update" doesn't leave a partial file behind.
+
+## The Updater
+
+`patches/packages_apps_Updater` has all our changes to LineageOS' Updater, also the ones from earlier builds: signed
+update lists, emergency notices, and a check of every download against the signed list. Its `README.md` describes the
+file formats and what each key can do.
+
+It only works on builds signed with our release key. On a build you signed yourself it doesn't check for updates and only
+installs zips you import by hand. To run your own update channel, see "Building your own" in that README.
+
+## Fixes from build 20261229
 
 - **Chrome 159 / Brave freeze** (`patches/system_zygote`): the native zygote crashed because kernel 5.4 does not know
   capability 40, and Android kept retrying. It now skips capabilities the kernel does not have. The second patch

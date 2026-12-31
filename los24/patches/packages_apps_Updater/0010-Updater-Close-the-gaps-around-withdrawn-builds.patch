@@ -1,0 +1,231 @@
+From 12b11b8a2d74a74e9bb39e73765f2cc5dd0f2313 Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Thu, 12 Nov 2026 18:20:08 +0100
+Subject: [PATCH 10/29] Updater: Close the gaps around withdrawn builds
+
+* A download that is running when an emergency notice withdraws its
+  build is stopped, and a withdrawn build can't be downloaded any
+  more. Before, the running download went on and could store its entry
+  again, so that the build came back in the list until the next check.
+* Never show a withdrawn build in the list, whatever is stored.
+* Tell the user why when Download or Install is refused for a
+  withdrawn build. Before, the button did nothing.
+* "halt" withdraws every build that came from a list, but no longer a
+  zip the user imported.
+
+Change-Id: I263fd9ce6d6fc14059c3dcc72ddfb4a0b196dab3
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ README.md                                     | 10 ++++----
+ .../updater/controller/UpdaterController.java | 21 ++++++++++++----
+ .../updater/data/UpdatesRepository.kt         |  8 ++++++-
+ .../updater/signedlist/SignedListVerifier.kt  | 13 +++++++---
+ .../updates/action/UpdateActionHandler.kt     | 24 +++++++++++++++++++
+ .../updater/signedlist/SignedDocumentsTest.kt |  3 +++
+ 6 files changed, 67 insertions(+), 12 deletions(-)
+
+diff --git a/README.md b/README.md
+index d535b54..6b7275b 100644
+--- a/README.md
++++ b/README.md
+@@ -81,10 +81,12 @@ a notice. Both channels read it:
+   "withdrawn": ["<sha256 of an update file>"], "halt": false, "message": "..."
+ }
+ ```
+-A withdrawn build is no longer offered, a downloaded copy is deleted, and it
+-can't be installed. `halt` does that for every build. `message` is shown at the
+-top of the app. A notice has no channel and never expires: the one with the
+-highest `seq` stays in force until a notice with a higher `seq` replaces it.
++A withdrawn build is no longer offered, its download is stopped, a downloaded
++copy is deleted, and it can't be installed; trying to shows the message. `halt`
++does that for every build from a list. A zip the user imported is never
++affected. `message` is shown at the top of the app. A notice has no channel and
++never expires: the one with the highest `seq` stays in force until a notice
++with a higher `seq` replaces it.
+ 
+ A notice that fails any check is ignored, and so is a failure to fetch one;
+ neither stops the update check.
+diff --git a/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java b/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
+index b37739e..759adae 100644
+--- a/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
++++ b/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
+@@ -21,6 +21,7 @@ import org.lineageos.updater.data.source.local.UpdatesDatabase;
+ import org.lineageos.updater.download.DownloadClient;
+ import org.lineageos.updater.misc.Utils;
+ import org.lineageos.updater.signedlist.DownloadChecks;
++import org.lineageos.updater.signedlist.EmergencyNotice;
+ import org.lineageos.updater.util.InstallUtils;
+ 
+ import java.io.File;
+@@ -401,14 +402,27 @@ public class UpdaterController {
+         return true;
+     }
+ 
++    /** Whether the signed documents still allow this update to be downloaded. */
++    private boolean mayDownload(String downloadId) {
++        if (mAppStateRepository.isSignedListExpiredBlocking()) {
++            Log.e(TAG, "The update list has expired, not downloading " + downloadId);
++            return false;
++        }
++        EmergencyNotice emergency = mAppStateRepository.getEmergencyBlocking();
++        if (emergency != null && emergency.withdraws(downloadId)) {
++            Log.e(TAG, "Update withdrawn, not downloading " + downloadId);
++            return false;
++        }
++        return true;
++    }
++
+     @SuppressLint("WakelockTimeout")
+     public void startDownload(String downloadId) {
+         Log.d(TAG, "Starting " + downloadId);
+         if (!mDownloads.containsKey(downloadId) || isDownloading(downloadId)) {
+             return;
+         }
+-        if (mAppStateRepository.isSignedListExpiredBlocking()) {
+-            Log.e(TAG, "The update list has expired, not downloading " + downloadId);
++        if (!mayDownload(downloadId)) {
+             return;
+         }
+         pauseActiveDownloads();
+@@ -471,8 +485,7 @@ public class UpdaterController {
+         if (!mDownloads.containsKey(downloadId) || isDownloading(downloadId)) {
+             return;
+         }
+-        if (mAppStateRepository.isSignedListExpiredBlocking()) {
+-            Log.e(TAG, "The update list has expired, not downloading " + downloadId);
++        if (!mayDownload(downloadId)) {
+             return;
+         }
+         pauseActiveDownloads();
+diff --git a/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt b/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
+index 98a6bdc..fcc451e 100644
+--- a/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
++++ b/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
+@@ -8,6 +8,7 @@ package org.lineageos.updater.data
+ import android.util.Log
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.flow.Flow
++import kotlinx.coroutines.flow.combine
+ import kotlinx.coroutines.sync.Mutex
+ import kotlinx.coroutines.sync.withLock
+ import kotlinx.coroutines.withContext
+@@ -39,7 +40,11 @@ class UpdatesRepository(
+      */
+     private val sourceMutex = Mutex()
+ 
++    /** The updates to show. One that the emergency notice withdraws is never among them. */
+     fun observeLocalUpdates(): Flow<List<Update>> = localDataSource.observeUpdates()
++        .combine(appStateRepository.emergencyFlow) { updates, emergency ->
++            updates.filterNot { emergency?.withdraws(it.downloadId) == true }
++        }
+ 
+     /** Selects [channel]. Builds listed for the previous channel are dropped. */
+     suspend fun setChannel(channel: Channel) = sourceMutex.withLock {
+@@ -96,7 +101,8 @@ class UpdatesRepository(
+             networkDataSource.refreshEmergency()
+             appStateRepository.getEmergency()
+         }
+-        // Withdrawn builds go at once, whatever happens to the update list below.
++        // Withdrawn builds go at once (a running download is stopped), whatever
++        // happens to the update list below.
+         if (emergency != null) removeListedUpdates { emergency.withdraws(it.downloadId) }
+ 
+         val localUpdates = withContext(Dispatchers.IO) {
+diff --git a/app/src/main/java/org/lineageos/updater/signedlist/SignedListVerifier.kt b/app/src/main/java/org/lineageos/updater/signedlist/SignedListVerifier.kt
+index 0f72d96..4c0b8e8 100644
+--- a/app/src/main/java/org/lineageos/updater/signedlist/SignedListVerifier.kt
++++ b/app/src/main/java/org/lineageos/updater/signedlist/SignedListVerifier.kt
+@@ -24,6 +24,8 @@ import java.time.Instant
+ import java.time.format.DateTimeParseException
+ import java.util.Base64
+ 
++private val SHA256_REGEX = Regex("^[0-9a-f]{64}$")
++
+ /**
+  * Verifies signed documents: update lists and emergency notices.
+  *
+@@ -233,7 +235,6 @@ class SignedListVerifier(trustedKeys: List<TrustedKey>) {
+         private val VERSION_REGEX = Regex("^[A-Za-z0-9._+-]{1,32}$")
+         private val RELEASE_TYPE_REGEX = Regex("^[a-z]{1,16}$")
+         private val PATCH_LEVEL_REGEX = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+-        private val SHA256_REGEX = Regex("^[0-9a-f]{64}$")
+         private val HEADLINE_REGEX = Regex("^[^\\p{Cntrl}]{1,120}$")
+         private val TIME_REGEX = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
+         private val INTEGER_REGEX = Regex("^-?[0-9]{1,19}$")
+@@ -411,9 +412,15 @@ class SignedDocument<T>(
+ data class EmergencyNotice(
+     /** SHA-256 of the withdrawn update files. */
+     val withdrawn: Set<String>,
+-    /** Every update is withdrawn, also ones that are not named. */
++    /** Every listed update is withdrawn, also ones that are not named. */
+     val halt: Boolean,
+     val message: String?,
+ ) {
+-    fun withdraws(sha256: String) = halt || sha256 in withdrawn
++    /**
++     * Whether the update with [downloadId] is withdrawn. Updates from a list
++     * have their SHA-256 as ID. Anything else is a file the user brought in,
++     * which a notice never withdraws, also not with [halt].
++     */
++    fun withdraws(downloadId: String) =
++        downloadId in withdrawn || (halt && SHA256_REGEX.matches(downloadId))
+ }
+diff --git a/app/src/main/java/org/lineageos/updater/updates/action/UpdateActionHandler.kt b/app/src/main/java/org/lineageos/updater/updates/action/UpdateActionHandler.kt
+index a2d5f3b..eee3c96 100644
+--- a/app/src/main/java/org/lineageos/updater/updates/action/UpdateActionHandler.kt
++++ b/app/src/main/java/org/lineageos/updater/updates/action/UpdateActionHandler.kt
+@@ -58,6 +58,30 @@ class UpdateActionHandler(
+             )
+             return
+         }
++        val emergency = if (action.type in LIST_BOUND_ACTIONS) {
++            application.appStateRepository.getEmergencyBlocking()
++        } else {
++            null
++        }
++        if (emergency != null && emergency.withdraws(downloadId)) {
++            // The list on screen can be from before the notice came in.
++            showDialog(
++                AlertDialogState(
++                    title = activity.getString(
++                        if (emergency.halt) {
++                            R.string.emergency_halt_title
++                        } else {
++                            R.string.emergency_withdrawn_title
++                        }
++                    ),
++                    text = AnnotatedString(
++                        emergency.message
++                            ?: activity.getString(R.string.emergency_default_message)
++                    ),
++                )
++            )
++            return
++        }
+         when (action.type) {
+             UpdateActionType.START_DOWNLOAD -> runWithActiveDownloadWarning(update) {
+                 runDownloadWithMeteredWarning {
+diff --git a/app/src/test/java/org/lineageos/updater/signedlist/SignedDocumentsTest.kt b/app/src/test/java/org/lineageos/updater/signedlist/SignedDocumentsTest.kt
+index 0681458..6e82d8a 100644
+--- a/app/src/test/java/org/lineageos/updater/signedlist/SignedDocumentsTest.kt
++++ b/app/src/test/java/org/lineageos/updater/signedlist/SignedDocumentsTest.kt
+@@ -73,6 +73,7 @@ class SignedDocumentsTest {
+         assertEquals(EmergencyNotice(setOf("ab".repeat(32)), halt = false, message = "Test notice"), notice)
+         assertTrue(notice.withdraws("ab".repeat(32)))
+         assertFalse(notice.withdraws("cd".repeat(32)))
++        assertFalse(notice.withdraws("local"))
+         assertEquals(notice, SignedListVerifier.emergencyFromPayload(document.payload))
+     }
+ 
+@@ -84,6 +85,8 @@ class SignedDocumentsTest {
+         assertTrue(notice.halt)
+         assertNull(notice.message)
+         assertTrue(notice.withdraws("cd".repeat(32)))
++        // A file the user imported has no SHA-256 as ID and is left alone.
++        assertFalse(notice.withdraws("local"))
+     }
+ 
+     @Test
+-- 
+2.98.0
+

@@ -1,0 +1,51 @@
+From a828ad6a557edb532b8765beb91cc43342e5ca64 Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Wed, 16 Dec 2026 17:07:02 +0100
+Subject: [PATCH 26/29] Updater: Treat a 404 on the tester list as a rejected
+ tester ID
+
+The check server answers 404 for unknown tester IDs and missing lists
+alike, and the 23.2 Updater reads a 404 on the tester list as a rejected
+ID. Do the same here, next to 403, so a bad or revoked ID shows the "ID
+not accepted" message and drops stored tester builds on either answer.
+
+Change-Id: I360b37a8c951be193a6cdd2e5404fbbaf69f5c1d
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../data/source/network/UpdatesNetworkDataSource.kt    | 10 ++++++----
+ 1 file changed, 6 insertions(+), 4 deletions(-)
+
+diff --git a/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt b/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt
+index 7147833..28f162f 100644
+--- a/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt
++++ b/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt
+@@ -232,7 +232,9 @@ class UpdatesNetworkDataSource(
+ 
+     /**
+      * GETs a signed document, with [testerId] for the check server. Returns
+-     * null when the server has no such document (HTTP 404).
++     * null when the server has no such document (HTTP 404). With a tester ID,
++     * 403 and 404 both mean the ID was not accepted: the check server answers
++     * 404 for unknown IDs and missing lists alike, as the 23.2 Updater expects.
+      */
+     private fun fetch(url: String, testerId: String?): ByteArray? {
+         val request = Request.Builder()
+@@ -242,12 +244,12 @@ class UpdatesNetworkDataSource(
+             .build()
+ 
+         return client.newCall(request).execute().use { response ->
+-            if (response.code == 404) return null
+-            if (response.code == 403 && testerId != null) {
++            if ((response.code == 403 || response.code == 404) && testerId != null) {
+                 throw UpdateCheckException(
+-                    UpdateCheckException.Kind.TESTER_ID_REJECTED, "HTTP 403 for $url"
++                    UpdateCheckException.Kind.TESTER_ID_REJECTED, "HTTP ${response.code} for $url"
+                 )
+             }
++            if (response.code == 404) return null
+             if (!response.isSuccessful) {
+                 throw IOException("Unexpected HTTP status: ${response.code}")
+             }
+-- 
+2.98.0
+

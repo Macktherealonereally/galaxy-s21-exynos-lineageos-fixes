@@ -1,0 +1,841 @@
+From 955f0c67eefcaee674c229f7001f9a754a3913e9 Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Thu, 19 Nov 2026 08:36:17 +0100
+Subject: [PATCH 23/29] Updater: Check the list again before a download or an
+ install
+
+The list shown can be hours old. A build can have been withdrawn or
+delisted since, or its list's key may no longer be trusted. So the list
+is checked once more, the same way as a manual check: override document
+first, the emergency notice on the way:
+
+ * right before a download starts or resumes, from the app or from the
+   notification;
+ * once a download has finished and was verified;
+ * right before an install starts.
+
+If the build is still listed with the same SHA-256 and size, things go
+on as before. If it is no longer offered, it is forgotten: its file, its
+stored entry and its notification go, nothing starts, and a short
+message says so (no message after a download). A build the stored signed
+list no longer has is not offered either, even if the check can't
+complete. If the check can't complete (offline, timeout, server error, a
+new list that fails verification), a build the stored list still has
+goes on as before: its file is still checked against that list's SHA-256
+and size, then by the OTA signature check.
+
+While the check runs, the update shows "Checking for updates" and no
+other download or install can be started, so a double tap starts
+nothing twice. A check asked for while another one runs for the same
+channel and tester ID waits for that one instead of fetching
+everything again. A download or an install waits at most 15 seconds
+for it. Updates imported from local storage and the lock of builds
+that get no updates are not affected.
+
+Change-Id: I748668695198625f2170f70bb8b03f32c97725ba
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ app/Android.bp                                |   6 +-
+ .../lineageos/updater/UpdaterApplication.kt   |   1 +
+ .../lineageos/updater/UpdatesActivity.java    |   1 +
+ .../org/lineageos/updater/UpdatesViewModel.kt |   6 +-
+ .../updater/controller/UpdaterController.java |  98 +++++++++++++-
+ .../updater/controller/UpdaterService.java    | 116 ++++++++++------
+ .../updater/data/UpdatesRepository.kt         | 124 ++++++++++++++++++
+ .../updater/signedlist/OfferCheck.kt          |  51 +++++++
+ .../updates/state/UpdateItemStateMapper.kt    |  18 ++-
+ .../updates/state/UpdateOperationState.kt     |   8 +-
+ app/src/main/res/values/strings.xml           |   1 +
+ .../updater/signedlist/OfferCheckTest.kt      |  66 ++++++++++
+ 12 files changed, 442 insertions(+), 54 deletions(-)
+ create mode 100644 app/src/main/java/org/lineageos/updater/signedlist/OfferCheck.kt
+ create mode 100644 app/src/test/java/org/lineageos/updater/signedlist/OfferCheckTest.kt
+
+diff --git a/app/Android.bp b/app/Android.bp
+index 8851617..1ca5939 100644
+--- a/app/Android.bp
++++ b/app/Android.bp
+@@ -101,13 +101,15 @@ prebuilt_etc {
+     filename_from_src: true,
+ }
+ 
+-// Host tests for the signed document verifier, the release key check and the
+-// download client: atest UpdaterSignedListTests
++// Host tests for the signed document verifier, the release key check, the list
++// check before a download or an install and the download client:
++// atest UpdaterSignedListTests
+ java_test_host {
+     name: "UpdaterSignedListTests",
+     srcs: [
+         "src/main/java/org/lineageos/updater/download/DownloadClient.java",
+         "src/main/java/org/lineageos/updater/download/HttpURLConnectionClient.java",
++        "src/main/java/org/lineageos/updater/signedlist/OfferCheck.kt",
+         "src/main/java/org/lineageos/updater/signedlist/SignedListVerifier.kt",
+         "src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt",
+         "src/main/java/org/lineageos/updater/signedlist/UpdateSources.kt",
+diff --git a/app/src/main/java/org/lineageos/updater/UpdaterApplication.kt b/app/src/main/java/org/lineageos/updater/UpdaterApplication.kt
+index ab0d2e3..ee71096 100644
+--- a/app/src/main/java/org/lineageos/updater/UpdaterApplication.kt
++++ b/app/src/main/java/org/lineageos/updater/UpdaterApplication.kt
+@@ -48,6 +48,7 @@ class UpdaterApplication : Application() {
+             forgetUpdate = { downloadId ->
+                 UpdaterController.getInstance(this).forgetUpdate(downloadId)
+             },
++            appScope = coroutineScope,
+         )
+     }
+ 
+diff --git a/app/src/main/java/org/lineageos/updater/UpdatesActivity.java b/app/src/main/java/org/lineageos/updater/UpdatesActivity.java
+index 2213f44..4dd103a 100644
+--- a/app/src/main/java/org/lineageos/updater/UpdatesActivity.java
++++ b/app/src/main/java/org/lineageos/updater/UpdatesActivity.java
+@@ -93,6 +93,7 @@ public class UpdatesActivity extends UpdatesScaffoldActivity implements UpdateIm
+         intentFilter.addAction(UpdaterController.ACTION_DOWNLOAD_PROGRESS);
+         intentFilter.addAction(UpdaterController.ACTION_INSTALL_PROGRESS);
+         intentFilter.addAction(UpdaterController.ACTION_UPDATE_REMOVED);
++        intentFilter.addAction(UpdaterController.ACTION_OFFER_CHECK);
+         registerReceiver(mBroadcastReceiver, intentFilter, Context.RECEIVER_NOT_EXPORTED);
+     }
+ 
+diff --git a/app/src/main/java/org/lineageos/updater/UpdatesViewModel.kt b/app/src/main/java/org/lineageos/updater/UpdatesViewModel.kt
+index bae1c36..deea4d2 100644
+--- a/app/src/main/java/org/lineageos/updater/UpdatesViewModel.kt
++++ b/app/src/main/java/org/lineageos/updater/UpdatesViewModel.kt
+@@ -124,10 +124,8 @@ class UpdatesViewModel(
+                 )
+             }
+             try {
+-                val fetchedAt = repository.fetchUpdates()
+-                fetchedAt?.let { fetchedAt ->
+-                    appStateRepository.setLastCheckedTimestamp(fetchedAt)
+-                }
++                // Stores the time of the check itself.
++                repository.checkForUpdates()
+                 _uiState.update { it.copy(isCheckingForUpdates = false) }
+             } catch (e: Exception) {
+                 Log.e(TAG, "Failed to fetch updates", e)
+diff --git a/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java b/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
+index 834f72f..ed67a57 100644
+--- a/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
++++ b/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
+@@ -10,11 +10,14 @@ import android.content.Intent;
+ import android.os.PowerManager;
+ import android.os.SystemClock;
+ import android.util.Log;
++import android.widget.Toast;
+ 
++import org.lineageos.updater.R;
+ import org.lineageos.updater.UpdaterApplication;
+ import org.lineageos.updater.data.AppStateRepository;
+ import org.lineageos.updater.data.Update;
+ import org.lineageos.updater.data.UpdateStatus;
++import org.lineageos.updater.data.UpdatesRepository;
+ import org.lineageos.updater.data.UserPreferencesRepository;
+ import org.lineageos.updater.data.source.local.UpdatesLocalDataSource;
+ import org.lineageos.updater.data.source.local.UpdatesDatabase;
+@@ -23,6 +26,7 @@ import org.lineageos.updater.download.DownloadClient;
+ import org.lineageos.updater.misc.Utils;
+ import org.lineageos.updater.signedlist.DownloadChecks;
+ import org.lineageos.updater.signedlist.EmergencyNotice;
++import org.lineageos.updater.signedlist.OfferCheck;
+ import org.lineageos.updater.util.InstallUtils;
+ 
+ import java.io.File;
+@@ -40,6 +44,8 @@ public class UpdaterController {
+     public static final String ACTION_INSTALL_PROGRESS = "action_install_progress";
+     public static final String ACTION_UPDATE_REMOVED = "action_update_removed";
+     public static final String ACTION_UPDATE_STATUS = "action_update_status_change";
++    /** A list check before a download or an install started or ended. */
++    public static final String ACTION_OFFER_CHECK = "action_offer_check";
+     public static final String EXTRA_DOWNLOAD_ID = "extra_download_id";
+ 
+     private final String TAG = "UpdaterController";
+@@ -59,6 +65,7 @@ public class UpdaterController {
+ 
+     private int mActiveDownloads = 0;
+     private final Set<String> mVerifyingUpdates = new HashSet<>();
++    private final Set<String> mCheckingOffers = ConcurrentHashMap.newKeySet();
+ 
+     public static synchronized UpdaterController getInstance(Context context) {
+         if (sUpdaterController == null) {
+@@ -124,6 +131,14 @@ public class UpdaterController {
+         mContext.sendBroadcast(intent);
+     }
+ 
++    private void notifyOfferCheck(String downloadId) {
++        Intent intent = new Intent();
++        intent.setAction(ACTION_OFFER_CHECK);
++        intent.setPackage(mContext.getPackageName());
++        intent.putExtra(EXTRA_DOWNLOAD_ID, downloadId);
++        mContext.sendBroadcast(intent);
++    }
++
+     void notifyInstallProgress(String downloadId) {
+         Intent intent = new Intent();
+         intent.setAction(ACTION_INSTALL_PROGRESS);
+@@ -303,6 +318,11 @@ public class UpdaterController {
+                 if (mDownloads.get(downloadId) == entry) {
+                     notifyUpdateChange(downloadId);
+                 }
++                if (stillWanted && verified) {
++                    // The list may have changed while the file came in. A build that
++                    // is no longer offered is forgotten there; nothing else to do.
++                    getUpdatesRepository().checkStillOfferedAsync(entry.mUpdate, result -> {});
++                }
+             }
+         }).start();
+     }
+@@ -434,9 +454,71 @@ public class UpdaterController {
+         return true;
+     }
+ 
+-    @SuppressLint("WakelockTimeout")
++    private UpdatesRepository getUpdatesRepository() {
++        return ((UpdaterApplication) mContext).getUpdatesRepository();
++    }
++
++    /**
++     * Runs {@code action} once one more list check says that the update with this
++     * ID is still offered, or couldn't tell (offline, timeout, server error: the
++     * stored signed list still guards the file). An update that is no longer
++     * offered is forgotten instead, with a short message. One such check at a
++     * time: what is asked for meanwhile is dropped, so a double tap doesn't start
++     * anything twice. Updates imported from local storage go on at once. Call on
++     * the main thread; {@code action} runs there too.
++     */
++    public void runIfStillOffered(String downloadId, Runnable action) {
++        Update update = getUpdate(downloadId);
++        if (update == null) {
++            return;
++        }
++        if (Update.LOCAL_ID.equals(downloadId)) {
++            action.run();
++            return;
++        }
++        if (!mCheckingOffers.isEmpty()) {
++            Log.d(TAG, "The list is being checked, not starting anything for " + downloadId);
++            return;
++        }
++        mCheckingOffers.add(downloadId);
++        notifyOfferCheck(downloadId);
++        getUpdatesRepository().checkStillOfferedAsync(update, result -> {
++            mCheckingOffers.remove(downloadId);
++            notifyOfferCheck(downloadId);
++            if (result == OfferCheck.NOT_OFFERED) {
++                Toast.makeText(mContext, R.string.update_no_longer_offered,
++                        Toast.LENGTH_LONG).show();
++                return;
++            }
++            action.run();
++        });
++    }
++
++    /** Whether the list is being checked before the update with this ID goes on. */
++    public boolean isCheckingOffer(String downloadId) {
++        return mCheckingOffers.contains(downloadId);
++    }
++
++    /** Whether the list is being checked before any update goes on. */
++    public boolean isCheckingOffer() {
++        return !mCheckingOffers.isEmpty();
++    }
++
++    /** Starts the download once the list was checked again. */
+     public void startDownload(String downloadId) {
++        if (!mDownloads.containsKey(downloadId) || isDownloading(downloadId)) {
++            return;
++        }
++        if (!mayDownload(downloadId)) {
++            return;
++        }
++        runIfStillOffered(downloadId, () -> startDownloadNow(downloadId));
++    }
++
++    @SuppressLint("WakelockTimeout")
++    private void startDownloadNow(String downloadId) {
+         Log.d(TAG, "Starting " + downloadId);
++        // Again: things may have changed during the check.
+         if (!mDownloads.containsKey(downloadId) || isDownloading(downloadId)) {
+             return;
+         }
+@@ -506,9 +588,21 @@ public class UpdaterController {
+         }).start();
+     }
+ 
+-    @SuppressLint("WakelockTimeout")
++    /** Resumes the download once the list was checked again. */
+     public void resumeDownload(String downloadId) {
++        if (!mDownloads.containsKey(downloadId) || isDownloading(downloadId)) {
++            return;
++        }
++        if (!mayDownload(downloadId)) {
++            return;
++        }
++        runIfStillOffered(downloadId, () -> resumeDownloadNow(downloadId));
++    }
++
++    @SuppressLint("WakelockTimeout")
++    private void resumeDownloadNow(String downloadId) {
+         Log.d(TAG, "Resuming " + downloadId);
++        // Again: things may have changed during the check.
+         if (!mDownloads.containsKey(downloadId) || isDownloading(downloadId)) {
+             return;
+         }
+diff --git a/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java b/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java
+index 8592db0..8e092b5 100644
+--- a/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java
++++ b/app/src/main/java/org/lineageos/updater/controller/UpdaterService.java
+@@ -129,6 +129,9 @@ public class UpdaterService extends Service {
+                         Update update = mUpdaterController.getUpdate(downloadId);
+                         mNotificationManager.cancel(NOTIFICATION_ID);
+                     }
++                } else if (UpdaterController.ACTION_OFFER_CHECK.equals(intent.getAction())) {
++                    // Kept while the list was checked before a download or an install.
++                    tryStopSelf();
+                 }
+             }
+         };
+@@ -137,6 +140,7 @@ public class UpdaterService extends Service {
+         intentFilter.addAction(UpdaterController.ACTION_INSTALL_PROGRESS);
+         intentFilter.addAction(UpdaterController.ACTION_UPDATE_STATUS);
+         intentFilter.addAction(UpdaterController.ACTION_UPDATE_REMOVED);
++        intentFilter.addAction(UpdaterController.ACTION_OFFER_CHECK);
+         registerReceiver(mBroadcastReceiver, intentFilter, Context.RECEIVER_NOT_EXPORTED);
+ 
+     }
+@@ -197,29 +201,8 @@ public class UpdaterService extends Service {
+             }
+         } else if (ACTION_INSTALL_UPDATE.equals(intent.getAction())) {
+             String downloadId = intent.getStringExtra(EXTRA_DOWNLOAD_ID);
+-            Update update = mUpdaterController.getUpdate(downloadId);
++            Update update = getInstallableUpdate(downloadId);
+             if (update == null) {
+-                Log.e(TAG, "Update not found: " + downloadId);
+-                return START_NOT_STICKY;
+-            }
+-            // The lock is about this project's channel; a file the user brought is theirs.
+-            if (!Update.LOCAL_ID.equals(downloadId) && DeviceInfoUtils.isUpdaterLocked()) {
+-                Log.e(TAG, "The updater is off on this build, not installing " + downloadId);
+-                return START_NOT_STICKY;
+-            }
+-            if (!InstallUtils.canInstall(update)) {
+-                Log.e(TAG, "Update blocked: " + downloadId);
+-                return START_NOT_STICKY;
+-            }
+-            if (!Update.LOCAL_ID.equals(downloadId) && ((UpdaterApplication) getApplication())
+-                    .getAppStateRepository().isSignedListExpiredBlocking()) {
+-                Log.e(TAG, "The update list has expired, not installing " + downloadId);
+-                return START_NOT_STICKY;
+-            }
+-            EmergencyNotice emergency = ((UpdaterApplication) getApplication())
+-                    .getAppStateRepository().getEmergencyBlocking();
+-            if (emergency != null && emergency.withdraws(downloadId)) {
+-                Log.e(TAG, "Update withdrawn, not installing " + downloadId);
+                 return START_NOT_STICKY;
+             }
+             boolean canStreamUpdate = InstallUtils.canStreamUpdate(update,
+@@ -227,26 +210,7 @@ public class UpdaterService extends Service {
+             if (!canStreamUpdate && !update.getStatus().hasVerifiedPackage()) {
+                 throw new IllegalArgumentException(update.getDownloadId() + " is not verified");
+             }
+-            try {
+-                if (canStreamUpdate || new OtaMetadataParser(update.getFile()).isABUpdate()) {
+-                    ABUpdateInstaller installer = ABUpdateInstaller.getInstance(this,
+-                            mUpdaterController, mUserPreferencesRepository);
+-                    if (canStreamUpdate) {
+-                        installer.installStreaming(downloadId);
+-                    } else {
+-                        installer.install(downloadId);
+-                    }
+-                } else {
+-                    UpdateInstaller installer = UpdateInstaller.getInstance(this,
+-                            mUpdaterController);
+-                    installer.install(downloadId);
+-                }
+-            } catch (IOException | ServiceSpecificException e) {
+-                Log.e(TAG, "Could not install update", e);
+-                mUpdaterController.setUpdate(downloadId, mUpdaterController.getUpdate(downloadId)
+-                        .withStatus(UpdateStatus.INSTALLATION_FAILED));
+-                mUpdaterController.notifyUpdateChange(downloadId);
+-            }
++            mUpdaterController.runIfStillOffered(downloadId, () -> installUpdate(downloadId));
+         } else if (ACTION_INSTALL_STOP.equals(intent.getAction())) {
+             if (UpdateInstaller.isInstalling()) {
+                 UpdateInstaller installer = UpdateInstaller.getInstance(this,
+@@ -276,6 +240,71 @@ public class UpdaterService extends Service {
+         return ABUpdateInstaller.isInstallingUpdate(this) ? START_STICKY : START_NOT_STICKY;
+     }
+ 
++    /** The update with this ID if it may be installed now, otherwise null (logged). */
++    private Update getInstallableUpdate(String downloadId) {
++        Update update = mUpdaterController.getUpdate(downloadId);
++        if (update == null) {
++            Log.e(TAG, "Update not found: " + downloadId);
++            return null;
++        }
++        // The lock is about this project's channel; a file the user brought is theirs.
++        if (!Update.LOCAL_ID.equals(downloadId) && DeviceInfoUtils.isUpdaterLocked()) {
++            Log.e(TAG, "The updater is off on this build, not installing " + downloadId);
++            return null;
++        }
++        if (!InstallUtils.canInstall(update)) {
++            Log.e(TAG, "Update blocked: " + downloadId);
++            return null;
++        }
++        if (!Update.LOCAL_ID.equals(downloadId) && ((UpdaterApplication) getApplication())
++                .getAppStateRepository().isSignedListExpiredBlocking()) {
++            Log.e(TAG, "The update list has expired, not installing " + downloadId);
++            return null;
++        }
++        EmergencyNotice emergency = ((UpdaterApplication) getApplication())
++                .getAppStateRepository().getEmergencyBlocking();
++        if (emergency != null && emergency.withdraws(downloadId)) {
++            Log.e(TAG, "Update withdrawn, not installing " + downloadId);
++            return null;
++        }
++        return update;
++    }
++
++    /** Installs the update with this ID, once the list was checked again. */
++    private void installUpdate(String downloadId) {
++        // Again: things may have changed during the check.
++        Update update = getInstallableUpdate(downloadId);
++        if (update == null) {
++            return;
++        }
++        boolean canStreamUpdate = InstallUtils.canStreamUpdate(update,
++                mUserPreferencesRepository.getStreamUpdatesBlocking());
++        if (!canStreamUpdate && !update.getStatus().hasVerifiedPackage()) {
++            Log.e(TAG, downloadId + " is no longer verified, not installing it");
++            return;
++        }
++        try {
++            if (canStreamUpdate || new OtaMetadataParser(update.getFile()).isABUpdate()) {
++                ABUpdateInstaller installer = ABUpdateInstaller.getInstance(this,
++                        mUpdaterController, mUserPreferencesRepository);
++                if (canStreamUpdate) {
++                    installer.installStreaming(downloadId);
++                } else {
++                    installer.install(downloadId);
++                }
++            } else {
++                UpdateInstaller installer = UpdateInstaller.getInstance(this,
++                        mUpdaterController);
++                installer.install(downloadId);
++            }
++        } catch (IOException | ServiceSpecificException e) {
++            Log.e(TAG, "Could not install update", e);
++            mUpdaterController.setUpdate(downloadId, mUpdaterController.getUpdate(downloadId)
++                    .withStatus(UpdateStatus.INSTALLATION_FAILED));
++            mUpdaterController.notifyUpdateChange(downloadId);
++        }
++    }
++
+     /** The "Download" action of the notification about a new update. */
+     private void startDownloadFromNotification(String downloadId) {
+         UpdaterApplication application = (UpdaterApplication) getApplication();
+@@ -296,7 +325,8 @@ public class UpdaterService extends Service {
+ 
+     private void tryStopSelf() {
+         if (!mHasClients && !mUpdaterController.hasActiveDownloads() &&
+-                !mUpdaterController.isInstallingUpdate()) {
++                !mUpdaterController.isInstallingUpdate() &&
++                !mUpdaterController.isCheckingOffer()) {
+             Log.d(TAG, "Service no longer needed, stopping");
+             stopSelf();
+         }
+diff --git a/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt b/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
+index f4d2412..011ed2c 100644
+--- a/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
++++ b/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
+@@ -6,12 +6,18 @@
+ package org.lineageos.updater.data
+ 
+ import android.util.Log
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.CoroutineScope
++import kotlinx.coroutines.Deferred
+ import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.async
+ import kotlinx.coroutines.flow.Flow
+ import kotlinx.coroutines.flow.combine
++import kotlinx.coroutines.launch
+ import kotlinx.coroutines.sync.Mutex
+ import kotlinx.coroutines.sync.withLock
+ import kotlinx.coroutines.withContext
++import kotlinx.coroutines.withTimeoutOrNull
+ import org.lineageos.updater.data.source.local.UpdatesLocalDataSource
+ import org.lineageos.updater.data.source.network.UpdateCheckException
+ import org.lineageos.updater.data.source.network.UpdatesNetworkDataSource
+@@ -19,11 +25,21 @@ import org.lineageos.updater.data.source.network.toUpdate
+ import org.lineageos.updater.deviceinfo.DeviceInfoUtils
+ import org.lineageos.updater.notifications.NotificationHelper
+ import org.lineageos.updater.signedlist.Channel
++import org.lineageos.updater.signedlist.ListedFile
++import org.lineageos.updater.signedlist.OfferCheck
+ import org.lineageos.updater.util.NetworkMonitor
+ import java.io.IOException
++import java.util.function.Consumer
++import kotlin.time.Duration.Companion.seconds
+ 
+ private const val TAG = "UpdatesRepository"
+ 
++/**
++ * How long a download or an install waits for the list check before it goes on
++ * without it. The check itself runs on and still stores what it finds.
++ */
++private val OFFER_CHECK_WAIT = 15.seconds
++
+ class UpdatesRepository(
+     private val networkMonitor: NetworkMonitor,
+     private val notificationHelper: NotificationHelper,
+@@ -36,6 +52,8 @@ class UpdatesRepository(
+      * the state the download controller keeps for it.
+      */
+     private val forgetUpdate: (String) -> Unit,
++    /** Where shared checks run: they outlive the screen or the service that asked. */
++    private val appScope: CoroutineScope,
+ ) {
+     /**
+      * Held while the channel or tester ID changes and while a check stores its
+@@ -43,6 +61,12 @@ class UpdatesRepository(
+      */
+     private val sourceMutex = Mutex()
+ 
++    /** A check started by [checkForUpdates], for the channel and tester ID in [source]. */
++    private class RunningCheck(val source: Pair<Channel, String>, val result: Deferred<Long?>)
++
++    private val runningCheckMutex = Mutex()
++    private var runningCheck: RunningCheck? = null
++
+     /** The updates to show. One that the emergency notice withdraws is never among them. */
+     fun observeLocalUpdates(): Flow<List<Update>> = localDataSource.observeUpdates()
+         .combine(appStateRepository.emergencyFlow) { updates, emergency ->
+@@ -208,6 +232,106 @@ class UpdatesRepository(
+         return System.currentTimeMillis()
+     }
+ 
++    /**
++     * Runs [fetchUpdates], or waits for the one already started here for the same
++     * channel and tester ID, so that a check asked for while another runs doesn't
++     * fetch everything again. Stores the time of the check, as a manual check does.
++     */
++    suspend fun checkForUpdates(): Long? {
++        val check = runningCheckMutex.withLock {
++            val source = source()
++            runningCheck?.takeIf { it.source == source && it.result.isActive }
++                ?: RunningCheck(
++                    source,
++                    appScope.async {
++                        fetchUpdates()?.also { appStateRepository.setLastCheckedTimestamp(it) }
++                    },
++                ).also { runningCheck = it }
++        }
++        return check.result.await()
++    }
++
++    /**
++     * Checks the list once more for [update]: right before its download or its
++     * install starts, and after its download was verified. That is one normal
++     * check ([checkForUpdates]): the override document first, the emergency
++     * notice on the way, so a withdrawn build goes too. A build that is no
++     * longer offered is forgotten here: its download, its file and its
++     * notification go, also when the check can't complete: the stored signed
++     * list is the last verified word. A check that can't complete holds up no
++     * build that list still has: its file is still checked against the list,
++     * then by the OTA signature. Updates imported from local storage aren't
++     * checked.
++     */
++    suspend fun checkStillOffered(update: Update): OfferCheck {
++        val downloadId = update.downloadId
++        if (downloadId == Update.LOCAL_ID || update.downloadUrl == null) return OfferCheck.OFFERED
++        // The lock refuses it later, as before.
++        if (DeviceInfoUtils.isUpdaterLocked) return OfferCheck.UNKNOWN
++
++        val wanted = ListedFile(downloadId, update.fileSize)
++        val completed = try {
++            val fetchedAt = withTimeoutOrNull(OFFER_CHECK_WAIT) { checkForUpdates() }
++            if (fetchedAt == null) Log.w(TAG, "List check skipped, dropped or too slow")
++            fetchedAt != null
++        } catch (e: CancellationException) {
++            throw e
++        } catch (e: Exception) {
++            Log.w(TAG, "List check failed", e)
++            false
++        }
++        val after = storedUpdate(downloadId)
++        val result = OfferCheck.decide(
++            wanted,
++            after?.let { ListedFile(it.downloadId, it.fileSize) },
++            completed,
++        )
++        when (result) {
++            OfferCheck.OFFERED -> Log.d(TAG, "Still offered: $downloadId")
++            OfferCheck.UNKNOWN ->
++                Log.w(TAG, "Could not check the list again for $downloadId, going on")
++            OfferCheck.NOT_OFFERED -> {
++                Log.i(TAG, "No longer offered, not going on with $downloadId")
++                forgetNotOffered(update, after)
++            }
++        }
++        return result
++    }
++
++    /** [checkStillOffered] for the download controller: [onResult] runs on the main thread. */
++    fun checkStillOfferedAsync(update: Update, onResult: Consumer<OfferCheck>) {
++        appScope.launch(Dispatchers.Main) {
++            val result = try {
++                checkStillOffered(update)
++            } catch (e: CancellationException) {
++                throw e
++            } catch (e: Exception) {
++                Log.e(TAG, "List check for ${update.downloadId} failed", e)
++                OfferCheck.UNKNOWN
++            }
++            onResult.accept(result)
++        }
++    }
++
++    private suspend fun storedUpdate(downloadId: String): Update? =
++        withContext(Dispatchers.IO) {
++            localDataSource.getUpdates().find { it.downloadId == downloadId }
++        }
++
++    /**
++     * Forgets a build that is no longer offered, as a check does with one its list
++     * no longer names. Most often that check has done it already.
++     */
++    private suspend fun forgetNotOffered(update: Update, stored: Update?) {
++        sourceMutex.withLock {
++            withContext(Dispatchers.Main) { forgetUpdate(update.downloadId) }
++            withContext(Dispatchers.IO) {
++                listOfNotNull(stored?.file, update.file).distinct().forEach { it.delete() }
++                localDataSource.removeUpdate(update.downloadId)
++            }
++        }
++    }
++
+     private fun filterUpdates(update: Update): Boolean {
+         val isCurrentBuild = update.timestamp == DeviceInfoUtils.buildDateTimestamp
+         val isOlderBuild = update.timestamp < DeviceInfoUtils.buildDateTimestamp
+diff --git a/app/src/main/java/org/lineageos/updater/signedlist/OfferCheck.kt b/app/src/main/java/org/lineageos/updater/signedlist/OfferCheck.kt
+new file mode 100644
+index 0000000..80b40b8
+--- /dev/null
++++ b/app/src/main/java/org/lineageos/updater/signedlist/OfferCheck.kt
+@@ -0,0 +1,51 @@
++/*
++ * SPDX-FileCopyrightText: The LineageOS Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package org.lineageos.updater.signedlist
++
++/** A build as a signed list names it: its SHA-256 (the download ID) and its size. */
++data class ListedFile(val sha256: String, val size: Long)
++
++/**
++ * What the list check that runs right before a download or an install starts,
++ * or after a download was verified, says about that build.
++ */
++enum class OfferCheck {
++    /** Still offered, with the same file: go on. */
++    OFFERED,
++
++    /** No longer offered, or with another file: forget it, don't go on. */
++    NOT_OFFERED,
++
++    /**
++     * The check couldn't complete (offline, timeout, server error, a new list
++     * that failed verification), and the stored signed list still has the
++     * build with the same file: go on as before. The file is still checked
++     * against that SHA-256 and size, then by Android's own OTA signature check.
++     */
++    UNKNOWN;
++
++    companion object {
++        /**
++         * @param wanted the build as it was offered when it was asked for.
++         * @param after the same build as stored after the check, null if it isn't.
++         * @param completed whether the check got a list and stored its result.
++         */
++        @JvmStatic
++        fun decide(wanted: ListedFile, after: ListedFile?, completed: Boolean): OfferCheck =
++            when {
++                // The stored signed list is the last verified word, whether or not
++                // the check completed: a build it doesn't have, or has with another
++                // file, is not offered. The list no longer names it, or it was
++                // dropped by this check or an earlier one
++                // (withdrawn, its list's key no longer trusted, another channel or
++                // tester ID, a tester ID no longer accepted, a failed check of the
++                // downloaded file).
++                after != wanted -> NOT_OFFERED
++                completed -> OFFERED
++                else -> UNKNOWN
++            }
++    }
++}
+diff --git a/app/src/main/java/org/lineageos/updater/updates/state/UpdateItemStateMapper.kt b/app/src/main/java/org/lineageos/updater/updates/state/UpdateItemStateMapper.kt
+index d89f88c..1833db0 100644
+--- a/app/src/main/java/org/lineageos/updater/updates/state/UpdateItemStateMapper.kt
++++ b/app/src/main/java/org/lineageos/updater/updates/state/UpdateItemStateMapper.kt
+@@ -20,6 +20,13 @@ import org.lineageos.updater.util.InstallUtils
+ import org.lineageos.updater.util.NetworkMonitor.NetworkState
+ import org.lineageos.updater.util.StringUtil
+ 
++/** Actions that first check the list again (see [UpdaterController.runIfStillOffered]). */
++private val OFFER_CHECKED_ACTIONS = setOf(
++    UpdateActionType.START_DOWNLOAD,
++    UpdateActionType.RESUME_DOWNLOAD,
++    UpdateActionType.START_INSTALL,
++)
++
+ class UpdateItemStateMapper(
+     private val context: Context,
+     private val updaterController: UpdaterController,
+@@ -32,6 +39,8 @@ class UpdateItemStateMapper(
+         val canStreamUpdate = InstallUtils.canStreamUpdate(update, streamUpdatesEnabled)
+ 
+         val progress = when {
++            state.isCheckingOffer -> ProgressState.Indeterminate
++
+             state.isDownloading -> {
+                 if (update.status == UpdateStatus.STARTING) {
+                     ProgressState.Indeterminate
+@@ -150,9 +159,14 @@ class UpdateItemStateMapper(
+                 },
+             )
+         }
++        // While the list is checked before a download or an install, nothing else
++        // can start one.
++        fun UpdateAction.unlessCheckingOffer() =
++            if (state.isAnyOfferCheck && type in OFFER_CHECKED_ACTIONS) copy(enabled = false)
++            else this
+         val actions = UpdateActions(
+-            primary = buttonActions.primary,
+-            secondary = buttonActions.secondary,
++            primary = buttonActions.primary.unlessCheckingOffer(),
++            secondary = buttonActions.secondary?.unlessCheckingOffer(),
+             overflow = buildList {
+                 if (state.canExport) {
+                     add(action(UpdateActionType.EXPORT, enabled = !state.isBusy))
+diff --git a/app/src/main/java/org/lineageos/updater/updates/state/UpdateOperationState.kt b/app/src/main/java/org/lineageos/updater/updates/state/UpdateOperationState.kt
+index 0d8d3eb..89200dc 100644
+--- a/app/src/main/java/org/lineageos/updater/updates/state/UpdateOperationState.kt
++++ b/app/src/main/java/org/lineageos/updater/updates/state/UpdateOperationState.kt
+@@ -39,6 +39,10 @@ data class UpdateOperationState(
+     val canInstall: Boolean,
+     val canExport: Boolean,
+     val canDelete: Boolean,
++    /** The list is being checked before this update's download or install goes on. */
++    val isCheckingOffer: Boolean = false,
++    /** The list is being checked before some update goes on. */
++    val isAnyOfferCheck: Boolean = false,
+ ) {
+     val isDownloading: Boolean
+         get() = phase == UpdateOperationPhase.DOWNLOADING
+@@ -68,7 +72,7 @@ data class UpdateOperationState(
+ 
+     @get:StringRes
+     val titleRes: Int?
+-        get() = phase.titleRes
++        get() = if (isCheckingOffer) R.string.checking_for_updates else phase.titleRes
+ 
+     companion object {
+         fun from(controller: UpdaterController, update: Update): UpdateOperationState {
+@@ -112,6 +116,8 @@ data class UpdateOperationState(
+                 canInstall = installBlockedReason == InstallUtils.BlockedReason.NONE,
+                 canExport = phase == UpdateOperationPhase.VERIFIED && !isLocal,
+                 canDelete = canDelete,
++                isCheckingOffer = controller.isCheckingOffer(downloadId),
++                isAnyOfferCheck = controller.isCheckingOffer,
+             )
+         }
+     }
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index c094b87..c0f81e6 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -132,6 +132,7 @@
+     <string name="snack_download_verified">Download completed.</string>
+ 
+     <string name="snack_update_not_installable">This update can\'t be installed on top of the current build.</string>
++    <string name="update_no_longer_offered">This update is no longer offered.</string>
+ 
+     <string name="header_android_version">Android <xliff:g id="version" example="16">%1$s</xliff:g></string>
+ 
+diff --git a/app/src/test/java/org/lineageos/updater/signedlist/OfferCheckTest.kt b/app/src/test/java/org/lineageos/updater/signedlist/OfferCheckTest.kt
+new file mode 100644
+index 0000000..d09af28
+--- /dev/null
++++ b/app/src/test/java/org/lineageos/updater/signedlist/OfferCheckTest.kt
+@@ -0,0 +1,66 @@
++/*
++ * SPDX-FileCopyrightText: The LineageOS Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package org.lineageos.updater.signedlist
++
++import org.junit.Assert.assertEquals
++import org.junit.Test
++
++/** Host tests for what a list check right before a download or an install decides. */
++class OfferCheckTest {
++
++    private val build = ListedFile("ab".repeat(32), 1_000_000L)
++
++    private fun decide(after: ListedFile?, completed: Boolean) =
++        OfferCheck.decide(build, after, completed)
++
++    @Test
++    fun stillListedGoesOn() {
++        // Also when a failed check of the downloaded file had dropped the stored
++        // entry and this check stored it again.
++        assertEquals(OfferCheck.OFFERED, decide(build, completed = true))
++    }
++
++    @Test
++    fun delistedIsNotOffered() {
++        assertEquals(OfferCheck.NOT_OFFERED, decide(null, completed = true))
++    }
++
++    @Test
++    fun otherSizeIsNotOffered() {
++        val other = build.copy(size = build.size + 1)
++        assertEquals(OfferCheck.NOT_OFFERED, decide(other, completed = true))
++        assertEquals(OfferCheck.NOT_OFFERED, decide(other, completed = false))
++    }
++
++    @Test
++    fun otherFileIsNotOffered() {
++        val other = build.copy(sha256 = "cd".repeat(32))
++        assertEquals(OfferCheck.NOT_OFFERED, decide(other, completed = true))
++        assertEquals(OfferCheck.NOT_OFFERED, decide(other, completed = false))
++    }
++
++    @Test
++    fun droppedDuringAFailedCheckIsNotOffered() {
++        // For example: the override took the trust from the list's key, so its
++        // builds were dropped, and then the list itself was refused.
++        assertEquals(OfferCheck.NOT_OFFERED, decide(null, completed = false))
++    }
++
++    @Test
++    fun notStoredIsNotOfferedEvenIfTheCheckCouldNotComplete() {
++        // Dropped by an earlier check, or never stored at all, while the screen
++        // or a notification still showed it: the stored signed list doesn't
++        // offer it, so nothing goes on, offline or not.
++        assertEquals(OfferCheck.NOT_OFFERED, decide(null, completed = false))
++        assertEquals(OfferCheck.NOT_OFFERED, decide(null, completed = true))
++    }
++
++    @Test
++    fun checkThatCouldNotCompleteGoesOn() {
++        // Offline, for example: the stored signed list still offers it.
++        assertEquals(OfferCheck.UNKNOWN, decide(build, completed = false))
++    }
++}
+-- 
+2.98.0
+

@@ -1,0 +1,114 @@
+From 6b347e4908588e89de28198738a42737ec15e2da Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Wed, 30 Dec 2026 14:46:35 +0100
+Subject: [PATCH 27/29] Updater: Stack the header columns if they don't fit
+
+With a large font and display size, the build date and the security update
+got one letter per line. Measure the columns and put them below each other
+if a word would have to break. The default look does not change.
+
+Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+Change-Id: I88fe919298b9de3dbe694e73639372f647f220ab
+---
+ .../updater/deviceinfo/UpdaterCard.kt         | 63 +++++++++++++++++--
+ 1 file changed, 57 insertions(+), 6 deletions(-)
+
+diff --git a/app/src/main/java/org/lineageos/updater/deviceinfo/UpdaterCard.kt b/app/src/main/java/org/lineageos/updater/deviceinfo/UpdaterCard.kt
+index 2d7795f..2acf90d 100644
+--- a/app/src/main/java/org/lineageos/updater/deviceinfo/UpdaterCard.kt
++++ b/app/src/main/java/org/lineageos/updater/deviceinfo/UpdaterCard.kt
+@@ -31,12 +31,15 @@ import androidx.compose.ui.graphics.ShaderBrush
+ import androidx.compose.ui.graphics.Shape
+ import androidx.compose.ui.graphics.toArgb
+ import androidx.compose.ui.layout.ContentScale
++import androidx.compose.ui.layout.Layout
+ import androidx.compose.ui.platform.LocalDensity
+ import androidx.compose.ui.res.colorResource
+ import androidx.compose.ui.res.painterResource
+ import androidx.compose.ui.res.stringResource
+ import androidx.compose.ui.text.font.FontFamily
+ import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.unit.Constraints
++import androidx.compose.ui.unit.Dp
+ import androidx.compose.ui.unit.dp
+ import androidx.compose.ui.unit.em
+ import com.android.settingslib.spa.debug.UiModePreviews
+@@ -269,14 +272,11 @@ fun UpdaterCard(
+ 
+                 Spacer(modifier = Modifier.height(SettingsSpace.medium5))
+ 
+-                Row(
++                InfoColumns(
+                     modifier = Modifier
+                         .fillMaxWidth()
+-                        .padding(
+-                            horizontal = SettingsDimension.paddingLarge,
+-                            vertical = SettingsDimension.paddingLarge,
+-                        ),
+-                    horizontalArrangement = Arrangement.spacedBy(SettingsDimension.paddingLarge),
++                        .padding(SettingsDimension.paddingLarge),
++                    spacing = SettingsDimension.paddingLarge,
+                 ) {
+                     InfoColumn(
+                         label = stringResource(R.string.header_build_version, buildVersion),
+@@ -323,6 +323,57 @@ private fun Modifier.updaterHeaderPattern(
+     }
+ }
+ 
++/**
++ * Places its children next to each other. If they don't fit without breaking a word (large font or
++ * display size, long translations), stacks them instead.
++ */
++@Composable
++private fun InfoColumns(
++    spacing: Dp,
++    modifier: Modifier = Modifier,
++    content: @Composable () -> Unit,
++) {
++    Layout(content = content, modifier = modifier) { measurables, constraints ->
++        val spacingPx = spacing.roundToPx()
++        // Like in a Row, only the last child gives way and may wrap between words.
++        val neededWidth = spacingPx * (measurables.size - 1) +
++            measurables.dropLast(1).sumOf { it.maxIntrinsicWidth(Constraints.Infinity) } +
++            (measurables.lastOrNull()?.minIntrinsicWidth(Constraints.Infinity) ?: 0)
++        val stacked = neededWidth > constraints.maxWidth
++
++        var availableWidth = constraints.maxWidth
++        val placeables = measurables.map { measurable ->
++            val placeable = measurable.measure(
++                constraints.copy(
++                    minWidth = 0,
++                    maxWidth = availableWidth.coerceAtLeast(0),
++                    minHeight = 0,
++                )
++            )
++            if (!stacked) availableWidth -= placeable.width + spacingPx
++            placeable
++        }
++
++        val height = if (stacked) {
++            placeables.sumOf { it.height } + spacingPx * (placeables.size - 1).coerceAtLeast(0)
++        } else {
++            placeables.maxOfOrNull { it.height } ?: 0
++        }
++        layout(constraints.maxWidth, height.coerceAtLeast(constraints.minHeight)) {
++            var offset = 0
++            placeables.forEach { placeable ->
++                if (stacked) {
++                    placeable.placeRelative(0, offset)
++                    offset += placeable.height + spacingPx
++                } else {
++                    placeable.placeRelative(offset, 0)
++                    offset += placeable.width + spacingPx
++                }
++            }
++        }
++    }
++}
++
+ @Composable
+ private fun InfoColumn(
+     label: String,
+-- 
+2.98.0
+

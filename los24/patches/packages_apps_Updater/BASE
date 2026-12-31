@@ -1,0 +1,4 @@
+repo: https://github.com/LineageOS/android_packages_apps_Updater
+path: packages/apps/Updater
+base commit: 1623c335bdc527d13f44b1a3cfff3a366e45f904
+result tree: cbfe38d729b57a7a51c9f0665a5eb26fe13e0822

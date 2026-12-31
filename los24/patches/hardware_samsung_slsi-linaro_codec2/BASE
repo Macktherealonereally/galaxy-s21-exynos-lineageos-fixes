@@ -1,0 +1,4 @@
+repo: https://github.com/LineageOS/android_hardware_samsung_slsi-linaro_codec2
+path: hardware/samsung_slsi-linaro/codec2
+base commit: 8d7023886d2db0da61ebdad5011c66e6c7083cd8
+result tree: 383b3adb37309e3350d41249f55428c80a4e4490

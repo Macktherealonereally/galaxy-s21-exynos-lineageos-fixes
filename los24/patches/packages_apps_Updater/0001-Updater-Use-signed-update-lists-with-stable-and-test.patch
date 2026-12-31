@@ -1,0 +1,2436 @@
+From b1d60ebfb3c4be677061f4f7de7d1adf3df5b408 Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Mon, 9 Nov 2026 20:54:15 +0100
+Subject: [PATCH 01/29] Updater: Use signed update lists with stable and tester
+ channels
+
+Only accept update lists signed with one of the metadata keys baked into
+the app (ECDSA P-256, current and next key; development keys are only
+trusted on debuggable builds). A list is for one image
+(<device>_<ro.updater.variant>) and one channel. It is refused when the
+signature, image, channel or type is wrong, when it has expired, when
+its sequence number is older than the last accepted one, when an entry
+points outside the download allowlist, or when it is malformed or
+larger than 64 KiB.
+
+Lists come from <base>/v1/<image>/<channel>.json: the stable channel
+reads static files from the project's GitHub repository, the tester
+channel asks the check server and sends the tester ID set in the
+preferences. Debuggable builds can use a local test server through
+lineage.updater.test_base_uri.
+
+Downloads may only come from the project's GitHub releases (and the
+hosts GitHub redirects to; the tester channel also allows the check
+server). They stop at the listed size and must match the listed SHA-256
+before Android's own OTA signature check runs.
+
+An entry marked as a major upgrade in a signed list can be installed
+even though its SDK level is higher, and shows its headline.
+
+Add host tests for the verifier (UpdaterSignedListTests).
+
+Change-Id: I66c31e0ce2b1a60a0305d7e12707d4fcfeb192af
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ README.md                                     |  81 +++--
+ app/Android.bp                                |  19 ++
+ app/src/main/AndroidManifest.xml              |   1 +
+ .../lineageos/updater/UpdaterApplication.kt   |   4 +-
+ .../org/lineageos/updater/UpdatesViewModel.kt |  14 +-
+ .../updater/controller/UpdaterController.java |  22 +-
+ .../updater/data/AppStateRepository.kt        |  44 +++
+ .../java/org/lineageos/updater/data/Update.kt |  12 +-
+ .../updater/data/UpdatesRepository.kt         |  12 +-
+ .../updater/data/UserPreferencesRepository.kt |  34 ++
+ .../updater/data/source/local/UpdateEntity.kt |  16 +-
+ .../data/source/local/UpdatesDatabase.kt      |  13 +-
+ .../data/source/network/NetworkUpdate.kt      |  23 ++
+ .../network/UpdatesNetworkDataSource.kt       | 139 ++++++--
+ .../updater/deviceinfo/DeviceInfoUtils.kt     |  19 +-
+ .../updater/download/DownloadClient.java      |  22 +-
+ .../download/HttpURLConnectionClient.java     |  20 +-
+ .../updater/preferences/PreferencesScreen.kt  |  93 +++++
+ .../updater/signedlist/DownloadChecks.kt      |  66 ++++
+ .../updater/signedlist/SignedListVerifier.kt  | 319 ++++++++++++++++++
+ .../updater/signedlist/TrustedKeys.kt         |  57 ++++
+ .../updater/signedlist/UpdateSources.kt       | 128 +++++++
+ .../updates/action/UpdateActionHandler.kt     |   8 +-
+ .../updates/state/UpdateItemStateMapper.kt    |   8 +-
+ .../updater/updatescheck/UpdatesCheck.kt      |   9 +-
+ .../updatescheck/UpdatesCheckWorker.kt        |   5 +
+ .../lineageos/updater/util/InstallUtils.kt    |   3 +-
+ app/src/main/res/values/config.xml            |   2 +-
+ app/src/main/res/values/strings.xml           |  24 +-
+ .../main/res/xml/network_security_config.xml  |  14 +
+ .../signedlist/SignedListVerifierTest.kt      | 257 ++++++++++++++
+ .../resources/signedlist/beta-ng-seq1.json    |   6 +
+ .../resources/signedlist/stable-mtg-seq7.json |   6 +
+ .../signedlist/stable-ng-rogue-key.json       |   6 +
+ .../signedlist/stable-ng-seq6-next-key.json   |   6 +
+ .../resources/signedlist/stable-ng-seq6.json  |   6 +
+ .../5.json                                    | 128 +++++++
+ 37 files changed, 1551 insertions(+), 95 deletions(-)
+ create mode 100644 app/src/main/java/org/lineageos/updater/signedlist/DownloadChecks.kt
+ create mode 100644 app/src/main/java/org/lineageos/updater/signedlist/SignedListVerifier.kt
+ create mode 100644 app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt
+ create mode 100644 app/src/main/java/org/lineageos/updater/signedlist/UpdateSources.kt
+ create mode 100644 app/src/main/res/xml/network_security_config.xml
+ create mode 100644 app/src/test/java/org/lineageos/updater/signedlist/SignedListVerifierTest.kt
+ create mode 100644 app/src/test/resources/signedlist/beta-ng-seq1.json
+ create mode 100644 app/src/test/resources/signedlist/stable-mtg-seq7.json
+ create mode 100644 app/src/test/resources/signedlist/stable-ng-rogue-key.json
+ create mode 100644 app/src/test/resources/signedlist/stable-ng-seq6-next-key.json
+ create mode 100644 app/src/test/resources/signedlist/stable-ng-seq6.json
+ create mode 100644 schemas/org.lineageos.updater.data.source.local.UpdatesDatabase/5.json
+
+diff --git a/README.md b/README.md
+index fe55146..b5294b9 100644
+--- a/README.md
++++ b/README.md
+@@ -8,45 +8,56 @@ Updater
+ Simple application to download and apply OTA packages.
+ 
+ 
+-Server requirements
+--------------------
+-The app sends `GET` requests to the URL defined by the `updater_server_url`
+-resource (or the `lineage.updater.uri` system property) and expects as response
+-a JSON with the following structure:
+-```json
+-[
+-  {
+-    "datetime": 1781858358,
+-    "files": [
+-      {
+-        "filename": "ota-package.zip",
+-        "os_patch_level": "2026-06-01",
+-        "os_sdk_level": 36,
+-        "ota_property_files": "payload_metadata.bin:4662:187245,payload.bin:4662:1926274191,payload_properties.txt:1926278911:156,apex_info.pb:2220:1279,care_map.pb:3546:1069,metadata:69:683,metadata.pb:820:1352                        ",
+-        "sha256": "11468fc263696b8bc0afd35861c35d62a562ba29722447a3972c39f0023deb7f",
+-        "size": 1926282058,
+-        "url": "https://example.com/full/ota-package.zip"
+-      }
+-    ],
+-    "type": "nightly",
+-    "version": "23.2"
+-  }
+-]
++Update lists
++------------
++The app only uses update lists that are signed with one of the metadata keys
++baked into `signedlist/TrustedKeys.kt` (ECDSA P-256 / SHA-256; current + next key
++for rotation; development keys are only trusted on debuggable builds).
++
++A list is fetched from `<base>/v1/<image>/<channel>.json`, where `<image>` is
++`<ro.lineage.device>_<ro.updater.variant>` (for example `o1s_ng`), so each
++variant is only offered its own builds. Channels: `stable` (static files in the
++project's GitHub repository) and `beta` (shown as "Tester": the check server,
++which needs a tester ID sent in the `X-Era-Id` header). On debuggable builds the
++`lineage.updater.test_base_uri` property replaces `<base>` (HTTPS, or plain
++HTTP to 127.0.0.1/localhost for a test server reached through `adb reverse`).
+ 
++The file is an envelope (at most 64 KiB):
++```json
++{"format": 1, "key_id": "meta-2026a", "payload": "<base64>", "sig": "<base64 DER signature>"}
+ ```
++The signature covers the exact payload bytes, which decode to:
++```json
++{
++  "format": 1, "type": "updates", "image": "o1s_ng", "channel": "stable", "seq": 6,
++  "issued_at": "2026-11-09T04:53:20Z", "expires_at": "2026-12-09T04:53:20Z",
++  "updates": [
++    {
++      "filename": "ota-package.zip", "version": "23.2", "datetime": 1794100000,
++      "type": "unofficial", "os_sdk_level": 36, "os_patch_level": "2026-11-01",
++      "size": 1347879548, "sha256": "<hex>",
++      "url": "https://github.com/<owner>/<repo>/releases/download/<tag>/ota-package.zip",
++      "major": false, "headline": null
++    }
++  ]
++}
++```
++A list is refused if the signature or key is wrong, the image, channel or type
++differ from what was asked for, it has expired (a clock set back can't revive
++it), its `seq` is lower than the last accepted one (or than `TrustedKeys.MIN_SEQ`),
++an entry's URL is not on the allowlist, or anything is malformed.
++
++`datetime` is the build date (`ro.build.date.utc`), `type` is compared with
++`ro.lineage.releasetype`. Downloads may only come from the project's GitHub
++releases (and GitHub's asset hosts it redirects to; the tester channel also
++allows the check server), stop at the listed size and must match the listed
++SHA-256 before Android's own OTA signature check runs.
+ 
+-The `datetime` attribute is the build date expressed as UNIX timestamp.  
+-The `files[0].filename` attribute is the name of the file to be downloaded.  
+-The `files[0].os_patch_level` optional attribute is the security patch level of the OTA update.  
+-The `files[0].os_sdk_level` optional attribute is the SDK level of the OTA update.  
+-The `files[0].ota_property_files` optional attribute is the `ota-property-files` value from `META-INF/com/android/metadata` of the OTA update.  
+-The `files[0].sha256` attribute is a sha256 of the OTA update.  
+-The `files[0].size` attribute is the size of the update expressed in bytes.  
+-The `files[0].url` attribute is the URL of the file to be downloaded.  
+-The `type` attribute is the string to be compared with the `ro.lineage.releasetype` property.  
+-The `version` attribute is the string to be compared with the `ro.lineage.build.version` property.  
++An entry with `"major": true` is a major upgrade the developer explicitly
++released for this build: it is offered and installable even though its
++`os_sdk_level` is higher, with `headline` shown next to it.
+ 
+-Additional attributes are ignored.
++Host tests: `atest UpdaterSignedListTests`.
+ 
+ 
+ Build with Android Studio
+diff --git a/app/Android.bp b/app/Android.bp
+index 2cbfcf9..31ce182 100644
+--- a/app/Android.bp
++++ b/app/Android.bp
+@@ -100,3 +100,22 @@ prebuilt_etc {
+     src: "default-permissions_org.lineageos.updater.xml",
+     filename_from_src: true,
+ }
++
++// Host tests for the signed update list verifier: atest UpdaterSignedListTests
++java_test_host {
++    name: "UpdaterSignedListTests",
++    srcs: [
++        "src/main/java/org/lineageos/updater/signedlist/SignedListVerifier.kt",
++        "src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt",
++        "src/main/java/org/lineageos/updater/signedlist/UpdateSources.kt",
++        "src/test/java/**/*.kt",
++    ],
++    java_resource_dirs: ["src/test/resources"],
++    static_libs: [
++        "junit",
++        "kotlinx_serialization_json",
++    ],
++    test_options: {
++        unit_test: true,
++    },
++}
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 1cfa4d1..a3ccbae 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -25,6 +25,7 @@
+         android:allowBackup="false"
+         android:icon="@mipmap/ic_launcher"
+         android:label="@string/display_name"
++        android:networkSecurityConfig="@xml/network_security_config"
+         android:requestLegacyExternalStorage="true"
+         android:supportsRtl="true"
+         android:theme="@style/Theme.SpaLib"
+diff --git a/app/src/main/java/org/lineageos/updater/UpdaterApplication.kt b/app/src/main/java/org/lineageos/updater/UpdaterApplication.kt
+index f8fd572..2311bcd 100644
+--- a/app/src/main/java/org/lineageos/updater/UpdaterApplication.kt
++++ b/app/src/main/java/org/lineageos/updater/UpdaterApplication.kt
+@@ -23,7 +23,9 @@ import org.lineageos.updater.util.NetworkMonitor
+ class UpdaterApplication : Application() {
+     private val coroutineScope = MainScope()
+     private val database by lazy { UpdatesDatabase.getInstance(applicationContext) }
+-    private val networkDataSource by lazy { UpdatesNetworkDataSource(applicationContext) }
++    private val networkDataSource by lazy {
++        UpdatesNetworkDataSource(userPreferencesRepository, appStateRepository)
++    }
+     private val localDataSource by lazy { UpdatesLocalDataSource(database.updateDao()) }
+ 
+ 
+diff --git a/app/src/main/java/org/lineageos/updater/UpdatesViewModel.kt b/app/src/main/java/org/lineageos/updater/UpdatesViewModel.kt
+index 0ef2321..1ba175e 100644
+--- a/app/src/main/java/org/lineageos/updater/UpdatesViewModel.kt
++++ b/app/src/main/java/org/lineageos/updater/UpdatesViewModel.kt
+@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.onEach
+ import kotlinx.coroutines.flow.update
+ import kotlinx.coroutines.launch
+ import org.lineageos.updater.data.Update
++import org.lineageos.updater.data.source.network.UpdateCheckException
+ import org.lineageos.updater.updatescheck.UpdatesCheckModel
+ import org.lineageos.updater.updatescheck.UpdatesCheckState
+ 
+@@ -34,12 +35,21 @@ class UpdatesViewModel(
+         val isOnline: Boolean = true,
+         val lastCheckedTimestamp: Long = 0L,
+         val hasUpdateCheckFailed: Boolean = false,
++        val checkFailure: UpdateCheckException.Kind? = null,
+     ) {
+         val updatesCheckModel = UpdatesCheckModel(
+             state = when {
+                 isCheckingForUpdates -> UpdatesCheckState.Checking
+                 !isOnline -> UpdatesCheckState.NoInternet
+-                hasUpdateCheckFailed -> UpdatesCheckState.Error
++                hasUpdateCheckFailed -> UpdatesCheckState.Error(
++                    when (checkFailure) {
++                        UpdateCheckException.Kind.NOT_CONFIGURED -> R.string.updates_check_not_configured
++                        UpdateCheckException.Kind.TESTER_ID_MISSING -> R.string.updates_check_tester_id_missing
++                        UpdateCheckException.Kind.TESTER_ID_REJECTED -> R.string.updates_check_tester_id_rejected
++                        UpdateCheckException.Kind.VERIFICATION_FAILED -> R.string.updates_check_unverified
++                        null -> R.string.updates_check_failed
++                    }
++                )
+                 else -> UpdatesCheckState.Idle
+             },
+             lastCheckedTimestamp = lastCheckedTimestamp,
+@@ -88,6 +98,7 @@ class UpdatesViewModel(
+                 it.copy(
+                     isCheckingForUpdates = true,
+                     hasUpdateCheckFailed = false,
++                    checkFailure = null,
+                 )
+             }
+             try {
+@@ -102,6 +113,7 @@ class UpdatesViewModel(
+                     it.copy(
+                         isCheckingForUpdates = false,
+                         hasUpdateCheckFailed = true,
++                        checkFailure = (e as? UpdateCheckException)?.kind,
+                     )
+                 }
+             }
+diff --git a/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java b/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
+index 9b85612..924baf9 100644
+--- a/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
++++ b/app/src/main/java/org/lineageos/updater/controller/UpdaterController.java
+@@ -19,6 +19,7 @@ import org.lineageos.updater.data.source.local.UpdatesLocalDataSource;
+ import org.lineageos.updater.data.source.local.UpdatesDatabase;
+ import org.lineageos.updater.download.DownloadClient;
+ import org.lineageos.updater.misc.Utils;
++import org.lineageos.updater.signedlist.DownloadChecks;
+ 
+ import java.io.File;
+ import java.io.IOException;
+@@ -161,7 +162,8 @@ public class UpdaterController {
+                     if (contentLength != null) {
+                         try {
+                             long size = Long.parseLong(contentLength);
+-                            if (update.getFileSize() < size) {
++                            // The size in the signed list is authoritative.
++                            if (update.getFileSize() <= 0) {
+                                 builder.setFileSize(size);
+                             }
+                         } catch (NumberFormatException e) {
+@@ -260,7 +262,9 @@ public class UpdaterController {
+             if (entry != null) {
+                 Update update = entry.mUpdate;
+                 File file = update.getFile();
+-                if (file.exists() && verifyPackage(file)) {
++                // The listed size and SHA-256 first, then Android's own OTA signature check.
++                if (file.exists() && DownloadChecks.matchesListedFile(update, file)
++                        && verifyPackage(file)) {
+                     file.setReadable(true, false);
+                     synchronized (entry) {
+                         entry.mUpdate = entry.mUpdate.withStatus(UpdateStatus.VERIFIED);
+@@ -344,6 +348,8 @@ public class UpdaterController {
+                             .setPayloadSize(updateInfo.getPayloadSize())
+                             .setPayloadPropertiesOffset(updateInfo.getPayloadPropertiesOffset())
+                             .setPayloadPropertiesSize(updateInfo.getPayloadPropertiesSize())
++                            .setMajorUpgrade(updateInfo.isMajorUpgrade())
++                            .setHeadline(updateInfo.getHeadline())
+                             .build();
+                 }
+             }
+@@ -415,9 +421,11 @@ public class UpdaterController {
+                     .setDownloadCallback(getDownloadCallback(downloadId))
+                     .setProgressListener(getProgressListener(downloadId))
+                     .setUseDuplicateLinks(true)
++                    .setUrlFilter(DownloadChecks::isAllowedRedirect)
++                    .setMaxBytes(entry.mUpdate.getFileSize())
+                     .build();
+-        } catch (IOException exception) {
+-            Log.e(TAG, "Could not build download client");
++        } catch (IOException | IllegalArgumentException exception) {
++            Log.e(TAG, "Could not build download client", exception);
+             entry.mUpdate = entry.mUpdate.withStatus(UpdateStatus.PAUSED_ERROR);
+             notifyUpdateChange(downloadId);
+             return;
+@@ -463,9 +471,11 @@ public class UpdaterController {
+                         .setDownloadCallback(getDownloadCallback(downloadId))
+                         .setProgressListener(getProgressListener(downloadId))
+                         .setUseDuplicateLinks(true)
++                        .setUrlFilter(DownloadChecks::isAllowedRedirect)
++                        .setMaxBytes(update.getFileSize())
+                         .build();
+-            } catch (IOException exception) {
+-                Log.e(TAG, "Could not build download client");
++            } catch (IOException | IllegalArgumentException exception) {
++                Log.e(TAG, "Could not build download client", exception);
+                 entry.mUpdate = entry.mUpdate.withStatus(UpdateStatus.PAUSED_ERROR);
+                 notifyUpdateChange(downloadId);
+                 return;
+diff --git a/app/src/main/java/org/lineageos/updater/data/AppStateRepository.kt b/app/src/main/java/org/lineageos/updater/data/AppStateRepository.kt
+index e24b2a7..98e6f8a 100644
+--- a/app/src/main/java/org/lineageos/updater/data/AppStateRepository.kt
++++ b/app/src/main/java/org/lineageos/updater/data/AppStateRepository.kt
+@@ -12,8 +12,10 @@ import androidx.datastore.preferences.core.Preferences
+ import androidx.datastore.preferences.core.edit
+ import androidx.datastore.preferences.core.emptyPreferences
+ import androidx.datastore.preferences.core.longPreferencesKey
++import androidx.datastore.preferences.core.stringPreferencesKey
+ import androidx.datastore.preferences.preferencesDataStore
+ import kotlinx.coroutines.flow.Flow
++import kotlinx.coroutines.flow.first
+ import kotlinx.coroutines.flow.map
+ import org.lineageos.updater.deviceinfo.DeviceInfoUtils
+ import kotlin.time.Duration.Companion.seconds
+@@ -44,4 +46,46 @@ class AppStateRepository(context: Context) {
+             preferences[AppStatePreferencesKeys.LAST_CHECKED_TIMESTAMP] = timestamp
+         }
+     }
++
++    /**
++     * What the last accepted signed list for [image]/[channel] looked like.
++     * Used to refuse older lists (replay) and lists a wrong clock would revive.
++     */
++    data class SignedListState(
++        val lastSeq: Long = 0,
++        val lastPayloadSha256: String? = null,
++        val highestIssuedAt: Long = 0,
++    )
++
++    private fun seqKey(image: String, channel: String) =
++        longPreferencesKey("signed_list_seq_${image}_$channel")
++
++    private fun shaKey(image: String, channel: String) =
++        stringPreferencesKey("signed_list_sha256_${image}_$channel")
++
++    private val highestIssuedAtKey = longPreferencesKey("signed_list_highest_issued_at")
++
++    suspend fun getSignedListState(image: String, channel: String): SignedListState {
++        val preferences = appState.data.first()
++        return SignedListState(
++            lastSeq = preferences[seqKey(image, channel)] ?: 0,
++            lastPayloadSha256 = preferences[shaKey(image, channel)],
++            highestIssuedAt = preferences[highestIssuedAtKey] ?: 0,
++        )
++    }
++
++    suspend fun setSignedListAccepted(
++        image: String,
++        channel: String,
++        seq: Long,
++        payloadSha256: String,
++        issuedAt: Long,
++    ) {
++        appState.edit { preferences ->
++            preferences[seqKey(image, channel)] = seq
++            preferences[shaKey(image, channel)] = payloadSha256
++            val highest = preferences[highestIssuedAtKey] ?: 0
++            if (issuedAt > highest) preferences[highestIssuedAtKey] = issuedAt
++        }
++    }
+ }
+diff --git a/app/src/main/java/org/lineageos/updater/data/Update.kt b/app/src/main/java/org/lineageos/updater/data/Update.kt
+index 194dc02..e70c441 100644
+--- a/app/src/main/java/org/lineageos/updater/data/Update.kt
++++ b/app/src/main/java/org/lineageos/updater/data/Update.kt
+@@ -31,6 +31,9 @@ data class Update(
+     val timestamp: Long = 0,
+     val type: String? = null,
+     val version: String = "",
++    /** A major upgrade the signed update list explicitly allows. */
++    val isMajorUpgrade: Boolean = false,
++    val headline: String? = null,
+ ) {
+     fun withAvailableOnline(v: Boolean) = copy(isAvailableOnline = v)
+     fun withDownloadId(v: String) = copy(downloadId = v)
+@@ -49,6 +52,8 @@ data class Update(
+     fun withTimestamp(v: Long) = copy(timestamp = v)
+     fun withType(v: String?) = copy(type = v)
+     fun withVersion(v: String) = copy(version = v)
++    fun withMajorUpgrade(v: Boolean) = copy(isMajorUpgrade = v)
++    fun withHeadline(v: String?) = copy(headline = v)
+ 
+     fun toBuilder() = Builder(this)
+ 
+@@ -76,6 +81,8 @@ data class Update(
+         private var timestamp: Long = 0,
+         private var type: String? = null,
+         private var version: String = "",
++        private var isMajorUpgrade: Boolean = false,
++        private var headline: String? = null,
+     ) {
+         constructor(update: Update) : this(
+             update.isAvailableOnline, update.downloadId, update.downloadUrl,
+@@ -84,7 +91,7 @@ data class Update(
+             update.payloadMetadataOffset, update.payloadMetadataSize, update.payloadOffset,
+             update.payloadSize, update.payloadPropertiesOffset, update.payloadPropertiesSize,
+             update.progress, update.speed, update.status, update.timestamp, update.type,
+-            update.version,
++            update.version, update.isMajorUpgrade, update.headline,
+         )
+ 
+         fun setAvailableOnline(v: Boolean) = apply { isAvailableOnline = v }
+@@ -110,11 +117,14 @@ data class Update(
+         fun setTimestamp(v: Long) = apply { timestamp = v }
+         fun setType(v: String?) = apply { type = v }
+         fun setVersion(v: String) = apply { version = v }
++        fun setMajorUpgrade(v: Boolean) = apply { isMajorUpgrade = v }
++        fun setHeadline(v: String?) = apply { headline = v }
+         fun build() = Update(
+             isAvailableOnline, downloadId, downloadUrl, eta, file, fileSize,
+             isFinalizing, installProgress, name, osPatchLevel, osSdkLevel, payloadMetadataOffset,
+             payloadMetadataSize, payloadOffset, payloadSize, payloadPropertiesOffset,
+             payloadPropertiesSize, progress, speed, status, timestamp, type, version,
++            isMajorUpgrade, headline,
+         )
+     }
+ 
+diff --git a/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt b/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
+index c9e2350..e580e4e 100644
+--- a/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
++++ b/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
+@@ -9,8 +9,8 @@ import android.util.Log
+ import kotlinx.coroutines.Dispatchers
+ import kotlinx.coroutines.flow.Flow
+ import kotlinx.coroutines.withContext
+-import kotlinx.serialization.SerializationException
+ import org.lineageos.updater.data.source.local.UpdatesLocalDataSource
++import org.lineageos.updater.data.source.network.UpdateCheckException
+ import org.lineageos.updater.data.source.network.UpdatesNetworkDataSource
+ import org.lineageos.updater.data.source.network.toUpdate
+ import org.lineageos.updater.deviceinfo.DeviceInfoUtils
+@@ -35,7 +35,7 @@ class UpdatesRepository(
+      *
+      * @return the timestamp of the fetch, or null if skipped due to no network.
+      * @throws IOException on network or HTTP errors.
+-     * @throws SerializationException if the response cannot be parsed.
++     * @throws UpdateCheckException if the update list can't be used (unsigned, expired...).
+      */
+     suspend fun fetchUpdates(): Long? {
+         if (!networkMonitor.currentNetworkState.isOnline) return null
+@@ -53,11 +53,11 @@ class UpdatesRepository(
+             }
+         }
+ 
++        // null = no list published yet: keep everything. An empty signed list
++        // withdraws every build it no longer lists (handled below).
+         val networkUpdates = withContext(Dispatchers.IO) {
+-            networkDataSource.fetchUpdates().map { it.toUpdate() }.filter { filterUpdates(it) }
+-        }
+-
+-        if (networkUpdates.isEmpty()) return System.currentTimeMillis()
++            networkDataSource.fetchUpdates()?.map { it.toUpdate() }?.filter { filterUpdates(it) }
++        } ?: return System.currentTimeMillis()
+ 
+         val networkIds = networkUpdates.map { it.downloadId }.toSet()
+ 
+diff --git a/app/src/main/java/org/lineageos/updater/data/UserPreferencesRepository.kt b/app/src/main/java/org/lineageos/updater/data/UserPreferencesRepository.kt
+index d4b71ba..ae13bba 100644
+--- a/app/src/main/java/org/lineageos/updater/data/UserPreferencesRepository.kt
++++ b/app/src/main/java/org/lineageos/updater/data/UserPreferencesRepository.kt
+@@ -20,6 +20,8 @@ import kotlinx.coroutines.flow.first
+ import kotlinx.coroutines.flow.map
+ import kotlinx.coroutines.runBlocking
+ import org.lineageos.updater.deviceinfo.DeviceInfoUtils
++import org.lineageos.updater.signedlist.Channel
++import org.lineageos.updater.signedlist.UpdateSources
+ import org.lineageos.updater.updatescheck.UpdatesCheckWorker
+ import java.io.IOException
+ 
+@@ -39,6 +41,8 @@ private object UserPreferencesKeys {
+     val METERED_NETWORK_WARNING = booleanPreferencesKey("metered_network_warning")
+     val PERIODIC_CHECK_ENABLED = booleanPreferencesKey("periodic_check_enabled")
+     val STREAM_UPDATES = booleanPreferencesKey("stream_updates")
++    val UPDATE_CHANNEL = stringPreferencesKey("update_channel")
++    val TESTER_ID = stringPreferencesKey("tester_id")
+ }
+ 
+ class UserPreferencesRepository(context: Context) {
+@@ -124,6 +128,36 @@ class UserPreferencesRepository(context: Context) {
+         userPreferences.edit { it[UserPreferencesKeys.STREAM_UPDATES] = value }
+     }
+ 
++    val channelFlow: Flow<Channel> = userPreferencesFlow.map { preferences ->
++        Channel.fromId(preferences[UserPreferencesKeys.UPDATE_CHANNEL])
++    }
++
++    suspend fun getChannel(): Channel = channelFlow.first()
++
++    suspend fun setChannel(channel: Channel) {
++        userPreferences.edit { it[UserPreferencesKeys.UPDATE_CHANNEL] = channel.id }
++    }
++
++    val testerIdFlow: Flow<String> = userPreferencesFlow.map { preferences ->
++        preferences[UserPreferencesKeys.TESTER_ID] ?: ""
++    }
++
++    suspend fun getTesterId(): String = testerIdFlow.first()
++
++    /** Stores [id] if it is a valid tester ID (or empty, to clear it). */
++    suspend fun setTesterId(id: String): Boolean {
++        val trimmed = id.trim().lowercase()
++        if (trimmed.isNotEmpty() && !UpdateSources.isValidTesterId(trimmed)) return false
++        userPreferences.edit {
++            if (trimmed.isEmpty()) {
++                it.remove(UserPreferencesKeys.TESTER_ID)
++            } else {
++                it[UserPreferencesKeys.TESTER_ID] = trimmed
++            }
++        }
++        return true
++    }
++
+     fun getRecoveryUpdateEnabled(): Boolean = DeviceInfoUtils.isRecoveryUpdateEnabled
+ 
+     fun setRecoveryUpdateEnabled(enabled: Boolean) {
+diff --git a/app/src/main/java/org/lineageos/updater/data/source/local/UpdateEntity.kt b/app/src/main/java/org/lineageos/updater/data/source/local/UpdateEntity.kt
+index 357694f..eaca629 100644
+--- a/app/src/main/java/org/lineageos/updater/data/source/local/UpdateEntity.kt
++++ b/app/src/main/java/org/lineageos/updater/data/source/local/UpdateEntity.kt
+@@ -70,7 +70,13 @@ data class UpdateEntity(
+     val payloadPropertiesSize: Long?,
+ 
+     @ColumnInfo(name = "download_url")
+-    val downloadUrl: String?
++    val downloadUrl: String?,
++
++    @ColumnInfo(name = "major_upgrade", defaultValue = "0")
++    val isMajorUpgrade: Boolean = false,
++
++    @ColumnInfo(name = "headline")
++    val headline: String? = null,
+ )
+ 
+ fun Update.toEntity() = UpdateEntity(
+@@ -90,7 +96,9 @@ fun Update.toEntity() = UpdateEntity(
+     payloadSize = payloadSize,
+     payloadPropertiesOffset = payloadPropertiesOffset,
+     payloadPropertiesSize = payloadPropertiesSize,
+-    downloadUrl = downloadUrl
++    downloadUrl = downloadUrl,
++    isMajorUpgrade = isMajorUpgrade,
++    headline = headline,
+ )
+ 
+ fun UpdateEntity.toUpdate() = Update(
+@@ -110,5 +118,7 @@ fun UpdateEntity.toUpdate() = Update(
+     payloadSize = payloadSize,
+     payloadPropertiesOffset = payloadPropertiesOffset,
+     payloadPropertiesSize = payloadPropertiesSize,
+-    downloadUrl = downloadUrl
++    downloadUrl = downloadUrl,
++    isMajorUpgrade = isMajorUpgrade,
++    headline = headline,
+ )
+diff --git a/app/src/main/java/org/lineageos/updater/data/source/local/UpdatesDatabase.kt b/app/src/main/java/org/lineageos/updater/data/source/local/UpdatesDatabase.kt
+index 87333b3..194fba5 100644
+--- a/app/src/main/java/org/lineageos/updater/data/source/local/UpdatesDatabase.kt
++++ b/app/src/main/java/org/lineageos/updater/data/source/local/UpdatesDatabase.kt
+@@ -17,7 +17,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
+  *
+  * Use [UpdatesLocalDataSource] to interact with data.
+  */
+-@Database(entities = [UpdateEntity::class], version = 4, exportSchema = true)
++@Database(entities = [UpdateEntity::class], version = 5, exportSchema = true)
+ abstract class UpdatesDatabase : RoomDatabase() {
+     abstract fun updateDao(): UpdateDao
+ 
+@@ -76,6 +76,15 @@ abstract class UpdatesDatabase : RoomDatabase() {
+             }
+         }
+ 
++        private val MIGRATION_4_5 = object : Migration(4, 5) {
++            override fun migrate(db: SupportSQLiteDatabase) {
++                db.execSQL(
++                    "ALTER TABLE `updates` ADD COLUMN `major_upgrade` INTEGER NOT NULL DEFAULT 0"
++                )
++                db.execSQL("ALTER TABLE `updates` ADD COLUMN `headline` TEXT")
++            }
++        }
++
+         @JvmStatic
+         fun getInstance(context: Context): UpdatesDatabase = instance ?: synchronized(this) {
+             instance ?: Room.databaseBuilder(
+@@ -83,7 +92,7 @@ abstract class UpdatesDatabase : RoomDatabase() {
+                 UpdatesDatabase::class.java,
+                 "updates.db"
+             )
+-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
++                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                 .build()
+                 .also { instance = it }
+         }
+diff --git a/app/src/main/java/org/lineageos/updater/data/source/network/NetworkUpdate.kt b/app/src/main/java/org/lineageos/updater/data/source/network/NetworkUpdate.kt
+index 8e2ff5b..28d65b1 100644
+--- a/app/src/main/java/org/lineageos/updater/data/source/network/NetworkUpdate.kt
++++ b/app/src/main/java/org/lineageos/updater/data/source/network/NetworkUpdate.kt
+@@ -13,6 +13,7 @@ import kotlinx.serialization.Serializable
+ import kotlinx.serialization.json.JsonIgnoreUnknownKeys
+ import org.lineageos.updater.data.Update
+ import org.lineageos.updater.misc.Constants
++import org.lineageos.updater.signedlist.SignedUpdateEntry
+ 
+ // Commented out fields below are available in production, but not needed in runtime.
+ // If you wish to uncomment any of them, please update the README.md to indicate that.
+@@ -26,6 +27,8 @@ data class NetworkUpdate(
+     @SerialName("files") val files: List<NetworkUpdateFile>,
+     @SerialName("type") val type: String,
+     @SerialName("version") val version: String,
++    @SerialName("major") val major: Boolean = false,
++    @SerialName("headline") val headline: String? = null,
+ )
+ 
+ @Suppress("PROVIDED_RUNTIME_TOO_LOW")
+@@ -60,6 +63,24 @@ private fun String.parsePackageFileRanges() =
+         )
+     }
+ 
++fun SignedUpdateEntry.toNetworkUpdate() = NetworkUpdate(
++    datetime = datetime,
++    files = listOf(
++        NetworkUpdateFile(
++            filename = filename,
++            osPatchLevel = osPatchLevel,
++            osSdkLevel = osSdkLevel,
++            sha256 = sha256,
++            size = size,
++            url = url,
++        )
++    ),
++    type = type,
++    version = version,
++    major = major,
++    headline = headline,
++)
++
+ fun NetworkUpdate.toUpdate(): Update {
+     val file = files[0]
+     val packageFileRanges = file.otaPropertyFiles?.parsePackageFileRanges().orEmpty()
+@@ -84,5 +105,7 @@ fun NetworkUpdate.toUpdate(): Update {
+         payloadPropertiesOffset = payloadPropertiesRange?.offset,
+         payloadPropertiesSize = payloadPropertiesRange?.size,
+         isAvailableOnline = true,
++        isMajorUpgrade = major,
++        headline = headline,
+     )
+ }
+diff --git a/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt b/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt
+index 2f1407f..580d104 100644
+--- a/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt
++++ b/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt
+@@ -4,48 +4,141 @@
+  */
+ package org.lineageos.updater.data.source.network
+ 
+-import android.content.Context
+-import kotlinx.serialization.json.Json
++import android.util.Log
+ import okhttp3.OkHttpClient
+ import okhttp3.Request
+-import org.lineageos.updater.R
++import org.lineageos.updater.data.AppStateRepository
++import org.lineageos.updater.data.UserPreferencesRepository
+ import org.lineageos.updater.deviceinfo.DeviceInfoUtils
++import org.lineageos.updater.signedlist.Channel
++import org.lineageos.updater.signedlist.DownloadChecks
++import org.lineageos.updater.signedlist.SignedListException
++import org.lineageos.updater.signedlist.SignedListVerifier
++import org.lineageos.updater.signedlist.TrustedKeys
++import org.lineageos.updater.signedlist.UpdateSources
+ import java.io.IOException
+ import java.util.concurrent.TimeUnit
+ 
+-class UpdatesNetworkDataSource(private val context: Context) {
+-    private val serverUrl: String
+-        get() {
+-            val base = DeviceInfoUtils.updaterUri.trim().ifEmpty {
+-                context.getString(R.string.updater_server_url)
+-            }
+-            require(base.startsWith("https://")) {
+-                "Update server URL must use HTTPS: $base"
+-            }
+-            return base
+-                .replace("{device}", DeviceInfoUtils.device)
+-                .replace("{type}", DeviceInfoUtils.releaseType.lowercase())
+-                .replace("{incr}", DeviceInfoUtils.buildVersionIncremental)
+-        }
++private const val TAG = "UpdatesNetworkDataSource"
++
++/** Why an update check could not produce a trustworthy list. */
++class UpdateCheckException(val kind: Kind, message: String, cause: Throwable? = null) :
++    IOException(message, cause) {
++    enum class Kind {
++        /** The build does not say which variant it is. */
++        NOT_CONFIGURED,
++
++        /** The tester channel is selected but no tester ID is set. */
++        TESTER_ID_MISSING,
++
++        /** The check server did not accept the tester ID. */
++        TESTER_ID_REJECTED,
+ 
++        /** The list was not signed by a trusted key, is expired, old, or malformed. */
++        VERIFICATION_FAILED,
++    }
++}
++
++/**
++ * Fetches the signed update list for this build's image and the selected channel.
++ * Only lists signed with one of [TrustedKeys] are used.
++ */
++class UpdatesNetworkDataSource(
++    private val userPreferencesRepository: UserPreferencesRepository,
++    private val appStateRepository: AppStateRepository,
++) {
+     private val client = OkHttpClient.Builder()
+         .callTimeout(10, TimeUnit.SECONDS)
+         .followRedirects(false)
+         .build()
+ 
+-    fun fetchUpdates(): List<NetworkUpdate> {
++    private val verifier by lazy {
++        SignedListVerifier(TrustedKeys.forBuild(DeviceInfoUtils.isDebuggable))
++    }
++
++    /** Returns the verified entries, or null when no list is published for this image. */
++    suspend fun fetchUpdates(): List<NetworkUpdate>? {
++        val channel = userPreferencesRepository.getChannel()
++        val image = UpdateSources.imageFor(DeviceInfoUtils.device, DeviceInfoUtils.variant)
++            ?: throw UpdateCheckException(
++                UpdateCheckException.Kind.NOT_CONFIGURED,
++                "No image for device '${DeviceInfoUtils.device}' variant '${DeviceInfoUtils.variant}'",
++            )
++        val testerId = if (channel == Channel.TESTER) {
++            userPreferencesRepository.getTesterId().ifEmpty {
++                throw UpdateCheckException(
++                    UpdateCheckException.Kind.TESTER_ID_MISSING, "No tester ID set"
++                )
++            }
++        } else {
++            null
++        }
++
++        val testBase = DeviceInfoUtils.testBaseUri.trim()
++        val baseUrl = when {
++            testBase.isNotEmpty() && UpdateSources.isAcceptableTestBaseUrl(testBase) -> {
++                Log.w(TAG, "Using test list server $testBase")
++                testBase
++            }
++
++            channel == Channel.TESTER -> UpdateSources.TESTER_BASE_URL
++            else -> UpdateSources.STABLE_BASE_URL
++        }
++        val url = UpdateSources.listUrl(baseUrl, image, channel)
++
+         val request = Request.Builder()
+-            .url(serverUrl)
++            .url(url)
++            .apply { testerId?.let { header(UpdateSources.TESTER_ID_HEADER, it) } }
+             .build()
+ 
+-        val responseBody = client.newCall(request).execute().use { response ->
++        val body = client.newCall(request).execute().use { response ->
++            if (response.code == 404) {
++                if (channel == Channel.TESTER) {
++                    // The check server answers 404 for unknown IDs and missing lists alike.
++                    throw UpdateCheckException(
++                        UpdateCheckException.Kind.TESTER_ID_REJECTED, "HTTP 404 for $url"
++                    )
++                }
++                Log.i(TAG, "No list published at $url")
++                return null
++            }
+             if (!response.isSuccessful) {
+                 throw IOException("Unexpected HTTP status: ${response.code}")
+             }
+-
+-            response.body?.string() ?: throw IOException("Empty response body")
++            val source = response.body?.source() ?: throw IOException("Empty response body")
++            // Read at most one byte more than allowed, so oversize lists are detected.
++            val limit = SignedListVerifier.MAX_DOCUMENT_BYTES + 1L
++            source.request(limit)
++            val available = minOf(source.buffer.size, limit)
++            source.buffer.readByteArray(available)
+         }
+ 
+-        return Json.decodeFromString<List<NetworkUpdate>>(responseBody)
++        val state = appStateRepository.getSignedListState(image, channel.id)
++        val policy = UpdateSources.UrlPolicy(channel, DownloadChecks.testOrigin())
++        val list = try {
++            verifier.verifyUpdateList(
++                body,
++                SignedListVerifier.Expectation(
++                    image = image,
++                    channel = channel.id,
++                    nowSeconds = System.currentTimeMillis() / 1000,
++                    lastSeq = state.lastSeq,
++                    lastPayloadSha256 = state.lastPayloadSha256,
++                    highestIssuedAt = state.highestIssuedAt,
++                    isAllowedUrl = policy::isAllowedDownload,
++                ),
++            )
++        } catch (e: SignedListException) {
++            throw UpdateCheckException(
++                UpdateCheckException.Kind.VERIFICATION_FAILED,
++                "Rejected list from $url: ${e.reason} ${e.message}",
++                e,
++            )
++        }
++        Log.i(TAG, "Accepted list $image/${channel.id} seq ${list.seq} (key ${list.keyId})")
++        appStateRepository.setSignedListAccepted(
++            image, channel.id, list.seq, list.payloadSha256, list.issuedAt
++        )
++        return list.updates.map { it.toNetworkUpdate() }
+     }
+ }
+diff --git a/app/src/main/java/org/lineageos/updater/deviceinfo/DeviceInfoUtils.kt b/app/src/main/java/org/lineageos/updater/deviceinfo/DeviceInfoUtils.kt
+index 126a7a4..32b2f8f 100644
+--- a/app/src/main/java/org/lineageos/updater/deviceinfo/DeviceInfoUtils.kt
++++ b/app/src/main/java/org/lineageos/updater/deviceinfo/DeviceInfoUtils.kt
+@@ -16,11 +16,13 @@ object DeviceInfoUtils : SettingsLibDeviceInfoUtils() {
+     private const val PROP_BUILD_DATE = "ro.build.date.utc"
+     private const val PROP_BUILD_VERSION = "ro.lineage.build.version"
+     private const val PROP_BUILD_VERSION_INCREMENTAL = "ro.build.version.incremental"
++    private const val PROP_DEBUGGABLE = "ro.debuggable"
+     private const val PROP_DEVICE = "ro.lineage.device"
+     private const val PROP_NEXT_DEVICE = "ro.updater.next_device"
+     private const val PROP_RELEASE_TYPE = "ro.lineage.releasetype"
+     private const val PROP_UPDATER_ALLOW_DOWNGRADING = "lineage.updater.allow_downgrading"
+-    private const val PROP_UPDATER_URI = "lineage.updater.uri"
++    private const val PROP_UPDATER_TEST_BASE_URI = "lineage.updater.test_base_uri"
++    private const val PROP_UPDATER_VARIANT = "ro.updater.variant"
+     private const val PROP_UPDATE_RECOVERY = "persist.vendor.recovery_update"
+ 
+     // Read-only
+@@ -48,6 +50,13 @@ object DeviceInfoUtils : SettingsLibDeviceInfoUtils() {
+     @JvmStatic
+     val releaseType: String = SystemProperties.get(PROP_RELEASE_TYPE)
+ 
++    /** Which variant this build is (for example ng, mtg, amtg); lists are per variant. */
++    @JvmStatic
++    val variant: String = SystemProperties.get(PROP_UPDATER_VARIANT, "")
++
++    @JvmStatic
++    val isDebuggable: Boolean = SystemProperties.getBoolean(PROP_DEBUGGABLE, false)
++
+     // Mutable at runtime
+     @JvmStatic
+     val isDowngradingAllowed: Boolean
+@@ -62,7 +71,11 @@ object DeviceInfoUtils : SettingsLibDeviceInfoUtils() {
+         get() = SystemProperties.getBoolean(PROP_UPDATE_RECOVERY, false)
+         set(value) = SystemProperties.set(PROP_UPDATE_RECOVERY, value.toString())
+ 
++    /**
++     * Base URL of a local test server for update lists. Only honored on
++     * debuggable builds; lists from it must still be signed.
++     */
+     @JvmStatic
+-    val updaterUri: String
+-        get() = SystemProperties.get(PROP_UPDATER_URI, "")
++    val testBaseUri: String
++        get() = if (isDebuggable) SystemProperties.get(PROP_UPDATER_TEST_BASE_URI, "") else ""
+ }
+diff --git a/app/src/main/java/org/lineageos/updater/download/DownloadClient.java b/app/src/main/java/org/lineageos/updater/download/DownloadClient.java
+index 9f115ca..c029de8 100644
+--- a/app/src/main/java/org/lineageos/updater/download/DownloadClient.java
++++ b/app/src/main/java/org/lineageos/updater/download/DownloadClient.java
+@@ -6,6 +6,7 @@ package org.lineageos.updater.download;
+ 
+ import java.io.File;
+ import java.io.IOException;
++import java.util.function.Predicate;
+ 
+ public interface DownloadClient {
+ 
+@@ -49,6 +50,8 @@ public interface DownloadClient {
+         private DownloadClient.DownloadCallback mCallback;
+         private DownloadClient.ProgressListener mProgressListener;
+         private boolean mUseDuplicateLinks;
++        private Predicate<String> mUrlFilter;
++        private long mMaxBytes;
+ 
+         public DownloadClient build() throws IOException {
+             if (mUrl == null) {
+@@ -57,9 +60,11 @@ public interface DownloadClient {
+                 throw new IllegalStateException("No download destination defined");
+             } else if (mCallback == null) {
+                 throw new IllegalStateException("No download callback defined");
++            } else if (mUrlFilter != null && !mUrlFilter.test(mUrl)) {
++                throw new IllegalArgumentException("Download URL not allowed: " + mUrl);
+             }
+             return new HttpURLConnectionClient(mUrl, mDestination, mProgressListener, mCallback,
+-                    mUseDuplicateLinks);
++                    mUseDuplicateLinks, mUrlFilter, mMaxBytes);
+         }
+ 
+         public Builder setUrl(String url) {
+@@ -86,5 +91,20 @@ public interface DownloadClient {
+             mUseDuplicateLinks = useDuplicateLinks;
+             return this;
+         }
++
++        /**
++         * Only allow the download URL, redirects and duplicate links that pass
++         * {@code urlFilter}. Redirects are then always checked before they are followed.
++         */
++        public Builder setUrlFilter(Predicate<String> urlFilter) {
++            mUrlFilter = urlFilter;
++            return this;
++        }
++
++        /** Fail the download if the file grows beyond {@code maxBytes} (0 = no limit). */
++        public Builder setMaxBytes(long maxBytes) {
++            mMaxBytes = maxBytes;
++            return this;
++        }
+     }
+ }
+diff --git a/app/src/main/java/org/lineageos/updater/download/HttpURLConnectionClient.java b/app/src/main/java/org/lineageos/updater/download/HttpURLConnectionClient.java
+index 70f4094..20cf146 100644
+--- a/app/src/main/java/org/lineageos/updater/download/HttpURLConnectionClient.java
++++ b/app/src/main/java/org/lineageos/updater/download/HttpURLConnectionClient.java
+@@ -18,6 +18,7 @@ import java.util.Comparator;
+ import java.util.List;
+ import java.util.Map;
+ import java.util.PriorityQueue;
++import java.util.function.Predicate;
+ import java.util.regex.Matcher;
+ import java.util.regex.Pattern;
+ 
+@@ -34,6 +35,8 @@ public class HttpURLConnectionClient implements DownloadClient {
+     private final DownloadClient.ProgressListener mProgressListener;
+     private final DownloadClient.DownloadCallback mCallback;
+     private final boolean mUseDuplicateLinks;
++    private final Predicate<String> mUrlFilter;
++    private final long mMaxBytes;
+ 
+     private DownloadThread mDownloadThread;
+ 
+@@ -48,12 +51,15 @@ public class HttpURLConnectionClient implements DownloadClient {
+     HttpURLConnectionClient(String url, File destination,
+             DownloadClient.ProgressListener progressListener,
+             DownloadClient.DownloadCallback callback,
+-            boolean useDuplicateLinks) throws IOException {
++            boolean useDuplicateLinks, Predicate<String> urlFilter,
++            long maxBytes) throws IOException {
+         mClient = (HttpURLConnection) new URL(url).openConnection();
+         mDestination = destination;
+         mProgressListener = progressListener;
+         mCallback = callback;
+         mUseDuplicateLinks = useDuplicateLinks;
++        mUrlFilter = urlFilter;
++        mMaxBytes = maxBytes;
+     }
+ 
+     @Override
+@@ -240,6 +246,9 @@ public class HttpURLConnectionClient implements DownloadClient {
+             for (;;) {
+                 try {
+                     URL url = new URL(newUrl);
++                    if (mUrlFilter != null && !mUrlFilter.test(newUrl)) {
++                        throw new IOException("Redirect not allowed: " + newUrl);
++                    }
+                     if (!url.getProtocol().equals(protocol)) {
+                         // If we hadn't handled duplicate links, we wouldn't have
+                         // used this url.
+@@ -272,11 +281,13 @@ public class HttpURLConnectionClient implements DownloadClient {
+         public void run() {
+             boolean justResumed = false;
+             try {
+-                mClient.setInstanceFollowRedirects(!mUseDuplicateLinks);
++                // With a URL filter, redirects are followed by hand so each one is checked.
++                final boolean manualRedirects = mUseDuplicateLinks || mUrlFilter != null;
++                mClient.setInstanceFollowRedirects(!manualRedirects);
+                 mClient.connect();
+                 int responseCode = mClient.getResponseCode();
+ 
+-                if (mUseDuplicateLinks && isRedirectCode(responseCode)) {
++                if (manualRedirects && isRedirectCode(responseCode)) {
+                     handleDuplicateLinks();
+                     responseCode = mClient.getResponseCode();
+                 }
+@@ -301,6 +312,9 @@ public class HttpURLConnectionClient implements DownloadClient {
+                     byte[] b = new byte[CHUNK_SIZE];
+                     int count;
+                     while (!isInterrupted() && (count = inputStream.read(b)) > 0) {
++                        if (mMaxBytes > 0 && mTotalBytesRead + count > mMaxBytes) {
++                            throw new IOException("Server sent more data than expected");
++                        }
+                         outputStream.write(b, 0, count);
+                         mTotalBytesRead += count;
+                         calculateSpeed(justResumed);
+diff --git a/app/src/main/java/org/lineageos/updater/preferences/PreferencesScreen.kt b/app/src/main/java/org/lineageos/updater/preferences/PreferencesScreen.kt
+index 4f3a2a4..b8147d3 100644
+--- a/app/src/main/java/org/lineageos/updater/preferences/PreferencesScreen.kt
++++ b/app/src/main/java/org/lineageos/updater/preferences/PreferencesScreen.kt
+@@ -15,19 +15,27 @@ import androidx.compose.runtime.setValue
+ import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.res.stringResource
+ import androidx.lifecycle.compose.collectAsStateWithLifecycle
++import com.android.settingslib.spa.widget.dialog.AlertDialogButton
++import com.android.settingslib.spa.widget.dialog.rememberAlertDialogPresenter
++import com.android.settingslib.spa.widget.editor.SettingsOutlinedTextField
+ import com.android.settingslib.spa.widget.preference.ListPreference
+ import com.android.settingslib.spa.widget.preference.ListPreferenceModel
+ import com.android.settingslib.spa.widget.preference.ListPreferenceOption
++import com.android.settingslib.spa.widget.preference.Preference
++import com.android.settingslib.spa.widget.preference.PreferenceModel
+ import com.android.settingslib.spa.widget.preference.SwitchPreference
+ import com.android.settingslib.spa.widget.preference.SwitchPreferenceModel
+ import com.android.settingslib.spa.widget.scaffold.RegularScaffold
+ import com.android.settingslib.spa.widget.ui.Category
++import com.android.settingslib.spa.widget.ui.SettingsBody
+ import kotlinx.coroutines.launch
+ import org.lineageos.updater.R
+ import org.lineageos.updater.UpdaterApplication
+ import org.lineageos.updater.data.CheckInterval
+ import org.lineageos.updater.data.UserPreferencesRepository
+ import org.lineageos.updater.deviceinfo.DeviceInfoUtils
++import org.lineageos.updater.signedlist.Channel
++import org.lineageos.updater.signedlist.UpdateSources
+ import org.lineageos.updater.util.BatteryMonitor
+ import java.io.File
+ 
+@@ -78,6 +86,8 @@ private fun PreferencesContent(
+         }
+     }
+ 
++    UpdateChannelCategory(repository)
++
+     Category(title = stringResource(R.string.pref_category_background_sync)) {
+         SwitchPreference(object : SwitchPreferenceModel {
+             override val title = stringResource(R.string.menu_auto_updates_check)
+@@ -175,4 +185,87 @@ private fun PreferencesContent(
+     }
+ }
+ 
++@Composable
++private fun UpdateChannelCategory(repository: UserPreferencesRepository) {
++    val coroutineScope = rememberCoroutineScope()
++    val channel by repository.channelFlow.collectAsStateWithLifecycle(Channel.STABLE)
++    val testerId by repository.testerIdFlow.collectAsStateWithLifecycle("")
++    var testerIdDraft by remember { mutableStateOf("") }
++    val draftIsValid = testerIdDraft.trim().let {
++        it.isEmpty() || UpdateSources.isValidTesterId(it.lowercase())
++    }
++
++    val testerWarning = rememberAlertDialogPresenter(
++        confirmButton = AlertDialogButton(stringResource(R.string.channel_tester_confirm)) {
++            coroutineScope.launch { repository.setChannel(Channel.TESTER) }
++        },
++        dismissButton = AlertDialogButton(stringResource(android.R.string.cancel)),
++        title = stringResource(R.string.channel_tester_warning_title),
++        text = { SettingsBody(stringResource(R.string.channel_tester_warning_message)) },
++    )
++
++    val testerIdDialog = rememberAlertDialogPresenter(
++        confirmButton = AlertDialogButton(
++            text = stringResource(android.R.string.ok),
++            enabled = draftIsValid,
++        ) {
++            coroutineScope.launch { repository.setTesterId(testerIdDraft) }
++        },
++        dismissButton = AlertDialogButton(stringResource(android.R.string.cancel)),
++        title = stringResource(R.string.tester_id_title),
++        text = {
++            SettingsOutlinedTextField(
++                value = testerIdDraft,
++                label = stringResource(R.string.tester_id_hint),
++                errorMessage = if (draftIsValid) null else stringResource(R.string.tester_id_invalid),
++                onTextChange = { testerIdDraft = it },
++            )
++        },
++    )
++
++    val selectedChannel = remember(channel) {
++        object : IntState {
++            override val intValue = channel.ordinal
++        }
++    }
++    val testerIdSet = stringResource(R.string.tester_id_summary_set)
++    val testerIdNotSet = stringResource(R.string.tester_id_summary_not_set)
++
++    Category(title = stringResource(R.string.pref_category_channel)) {
++        ListPreference(object : ListPreferenceModel {
++            override val title = stringResource(R.string.channel_title)
++            override val options = listOf(
++                ListPreferenceOption(
++                    id = Channel.STABLE.ordinal,
++                    text = stringResource(R.string.channel_stable),
++                ),
++                ListPreferenceOption(
++                    id = Channel.TESTER.ordinal,
++                    text = stringResource(R.string.channel_tester),
++                ),
++            )
++            override val selectedId = selectedChannel
++            override val onIdSelected: (Int) -> Unit = { id ->
++                val selected = Channel.entries.getOrElse(id) { Channel.STABLE }
++                if (selected == Channel.TESTER && channel != Channel.TESTER) {
++                    testerWarning.open()
++                } else {
++                    coroutineScope.launch { repository.setChannel(selected) }
++                }
++            }
++        })
++
++        if (channel == Channel.TESTER) {
++            Preference(object : PreferenceModel {
++                override val title = stringResource(R.string.tester_id_title)
++                override val summary = { if (testerId.isEmpty()) testerIdNotSet else testerIdSet }
++                override val onClick: () -> Unit = {
++                    testerIdDraft = testerId
++                    testerIdDialog.open()
++                }
++            })
++        }
++    }
++}
++
+ private fun installRecoveryScriptExists() = File("/vendor/bin/install-recovery.sh").exists()
+diff --git a/app/src/main/java/org/lineageos/updater/signedlist/DownloadChecks.kt b/app/src/main/java/org/lineageos/updater/signedlist/DownloadChecks.kt
+new file mode 100644
+index 0000000..d118e61
+--- /dev/null
++++ b/app/src/main/java/org/lineageos/updater/signedlist/DownloadChecks.kt
+@@ -0,0 +1,66 @@
++/*
++ * SPDX-FileCopyrightText: The LineageOS Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package org.lineageos.updater.signedlist
++
++import android.util.Log
++import org.lineageos.updater.data.Update
++import org.lineageos.updater.deviceinfo.DeviceInfoUtils
++import java.io.File
++import java.security.MessageDigest
++
++/** Checks on update downloads, done before Android's own OTA signature check. */
++object DownloadChecks {
++    private const val TAG = "DownloadChecks"
++    private val SHA256_REGEX = Regex("^[0-9a-f]{64}$")
++
++    /** Origin of the debug test server, or null when none is set (always null on user builds). */
++    @JvmStatic
++    fun testOrigin(): String? = DeviceInfoUtils.testBaseUri.trim()
++        .takeIf { it.isNotEmpty() && UpdateSources.isAcceptableTestBaseUrl(it) }
++        ?.let { UpdateSources.originOf(it) }
++
++    /**
++     * Whether a download may start at, or be redirected to, [url]. Lists were
++     * already checked per channel; this is the union of what any channel allows.
++     */
++    @JvmStatic
++    fun isAllowedRedirect(url: String): Boolean {
++        val allowed = UpdateSources.UrlPolicy(Channel.TESTER, testOrigin()).isAllowedRedirect(url)
++        if (!allowed) Log.e(TAG, "Refusing download URL $url")
++        return allowed
++    }
++
++    /**
++     * For an update from a signed list (its download ID is the listed SHA-256),
++     * checks that [file] has exactly the listed size and hash. Deletes the file
++     * if it doesn't. Updates imported from local storage are left to Android's
++     * own OTA signature check.
++     */
++    @JvmStatic
++    fun matchesListedFile(update: Update, file: File): Boolean {
++        val expected = update.downloadId
++        if (!SHA256_REGEX.matches(expected)) return true
++        val ok = file.length() == update.fileSize && sha256(file) == expected
++        if (!ok) {
++            Log.e(TAG, "${file.name} does not match the signed list, deleting it")
++            file.delete()
++        }
++        return ok
++    }
++
++    private fun sha256(file: File): String {
++        val digest = MessageDigest.getInstance("SHA-256")
++        file.inputStream().use { input ->
++            val buffer = ByteArray(1 shl 16)
++            while (true) {
++                val n = input.read(buffer)
++                if (n < 0) break
++                digest.update(buffer, 0, n)
++            }
++        }
++        return digest.digest().joinToString("") { "%02x".format(it) }
++    }
++}
+diff --git a/app/src/main/java/org/lineageos/updater/signedlist/SignedListVerifier.kt b/app/src/main/java/org/lineageos/updater/signedlist/SignedListVerifier.kt
+new file mode 100644
+index 0000000..d13983c
+--- /dev/null
++++ b/app/src/main/java/org/lineageos/updater/signedlist/SignedListVerifier.kt
+@@ -0,0 +1,319 @@
++/*
++ * SPDX-FileCopyrightText: The LineageOS Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package org.lineageos.updater.signedlist
++
++import kotlinx.serialization.json.Json
++import kotlinx.serialization.json.JsonArray
++import kotlinx.serialization.json.JsonElement
++import kotlinx.serialization.json.JsonNull
++import kotlinx.serialization.json.JsonObject
++import kotlinx.serialization.json.JsonPrimitive
++import java.nio.ByteBuffer
++import java.nio.charset.CharacterCodingException
++import java.nio.charset.CodingErrorAction
++import java.security.KeyFactory
++import java.security.MessageDigest
++import java.security.PublicKey
++import java.security.Signature
++import java.security.interfaces.ECPublicKey
++import java.security.spec.X509EncodedKeySpec
++import java.time.Instant
++import java.time.format.DateTimeParseException
++import java.util.Base64
++
++/**
++ * Verifies signed update lists.
++ *
++ * A list is a JSON envelope:
++ * ```
++ * {"format": 1, "key_id": "...", "payload": "<base64 of the exact signed bytes>",
++ *  "sig": "<base64 DER ECDSA P-256 / SHA-256 signature over those bytes>"}
++ * ```
++ * The payload is itself JSON (see [parseUpdateList]). Only the raw payload bytes
++ * are signed, so there is no canonicalisation step that could differ between the
++ * signer and this verifier.
++ *
++ * Everything here is plain JVM code (no Android APIs) so it can be tested on the host.
++ */
++class SignedListVerifier(trustedKeys: List<TrustedKey>) {
++
++    private val keys: Map<String, PublicKey> = trustedKeys.associate { it.id to decodeKey(it.spki) }
++
++    /** What the caller asked for, plus what it remembers from earlier lists. */
++    data class Expectation(
++        val image: String,
++        val channel: String,
++        val nowSeconds: Long,
++        /** Sequence number of the last accepted list for this image/channel, 0 if none. */
++        val lastSeq: Long = 0,
++        /** SHA-256 (hex) of the last accepted payload, null if none. */
++        val lastPayloadSha256: String? = null,
++        /** Highest issued_at ever accepted; stops a wrong clock from reviving old lists. */
++        val highestIssuedAt: Long = 0,
++        val minSeq: Long = TrustedKeys.MIN_SEQ,
++        /** Decides whether an entry's download URL is acceptable. */
++        val isAllowedUrl: (String) -> Boolean = { false },
++    )
++
++    /** The parts of an envelope that matter once its signature checked out. */
++    class VerifiedPayload(val keyId: String, val bytes: ByteArray) {
++        val sha256: String = sha256Hex(bytes)
++    }
++
++    /**
++     * Checks size, envelope shape and signature. Shared by every signed document
++     * (update lists now; emergency notices later).
++     */
++    fun verifyEnvelope(raw: ByteArray): VerifiedPayload {
++        if (raw.size > MAX_DOCUMENT_BYTES) fail(Reason.TOO_LARGE, "list is ${raw.size} bytes")
++        val envelope = parseObject(decodeUtf8(raw), "envelope")
++        val format = envelope.long("format")
++        if (format != 1L) fail(Reason.UNSUPPORTED_FORMAT, "envelope format $format")
++        val keyId = envelope.string("key_id", KEY_ID_REGEX)
++        val payload = decodeBase64(envelope.string("payload"), "payload")
++        val sig = decodeBase64(envelope.string("sig"), "sig")
++        if (sig.size > 80) fail(Reason.BAD_SIGNATURE, "signature too long")
++        val key = keys[keyId] ?: fail(Reason.UNKNOWN_KEY, "key $keyId is not trusted")
++        val ok = try {
++            Signature.getInstance(SIGNATURE_ALGORITHM).run {
++                initVerify(key)
++                update(payload)
++                verify(sig)
++            }
++        } catch (e: Exception) {
++            // Malformed signatures may surface as any exception, depending on the provider.
++            false
++        }
++        if (!ok) fail(Reason.BAD_SIGNATURE, "signature does not match key $keyId")
++        return VerifiedPayload(keyId, payload)
++    }
++
++    /** Verifies [raw] and returns the update list in it, or throws [SignedListException]. */
++    fun verifyUpdateList(raw: ByteArray, expect: Expectation): SignedUpdateList {
++        val verified = verifyEnvelope(raw)
++        return parseUpdateList(verified, expect)
++    }
++
++    private fun parseUpdateList(verified: VerifiedPayload, expect: Expectation): SignedUpdateList {
++        val p = parseObject(decodeUtf8(verified.bytes), "payload")
++        val format = p.long("format")
++        if (format != 1L) fail(Reason.UNSUPPORTED_FORMAT, "payload format $format")
++        val type = p.string("type")
++        if (type != TYPE_UPDATES) fail(Reason.WRONG_TYPE, "payload type $type")
++
++        val image = p.string("image")
++        if (image != expect.image) fail(Reason.WRONG_IMAGE, "list is for $image, not ${expect.image}")
++        val channel = p.string("channel")
++        if (channel != expect.channel) {
++            fail(Reason.WRONG_CHANNEL, "list is for channel $channel, not ${expect.channel}")
++        }
++
++        val seq = p.long("seq", 1, Long.MAX_VALUE)
++        val issuedAt = p.time("issued_at")
++        val expiresAt = p.time("expires_at")
++        if (expiresAt <= issuedAt || expiresAt - issuedAt > MAX_VALIDITY_SECONDS) {
++            fail(Reason.MALFORMED, "validity window is not plausible")
++        }
++        if (issuedAt > expect.nowSeconds + MAX_CLOCK_SKEW_SECONDS) {
++            fail(Reason.NOT_YET_VALID, "list issued in the future")
++        }
++        val effectiveNow = maxOf(expect.nowSeconds, expect.highestIssuedAt)
++        if (expiresAt <= effectiveNow) fail(Reason.EXPIRED, "list expired")
++
++        if (seq < expect.minSeq || seq < expect.lastSeq) {
++            fail(Reason.REPLAYED, "seq $seq is older than ${maxOf(expect.minSeq, expect.lastSeq)}")
++        }
++        if (seq == expect.lastSeq && expect.lastPayloadSha256 != null &&
++            verified.sha256 != expect.lastPayloadSha256
++        ) {
++            fail(Reason.REPLAYED, "different list with the same seq $seq")
++        }
++
++        val updatesJson = p["updates"] as? JsonArray ?: fail(Reason.MALFORMED, "updates missing")
++        if (updatesJson.size > MAX_ENTRIES) fail(Reason.TOO_LARGE, "too many entries")
++        val updates = updatesJson.mapIndexed { i, e -> parseEntry(e, i, expect) }
++        if (updates.map { it.sha256 }.toSet().size != updates.size) {
++            fail(Reason.BAD_ENTRY, "duplicate entries")
++        }
++
++        return SignedUpdateList(
++            keyId = verified.keyId,
++            image = image,
++            channel = channel,
++            seq = seq,
++            issuedAt = issuedAt,
++            expiresAt = expiresAt,
++            payloadSha256 = verified.sha256,
++            updates = updates,
++        )
++    }
++
++    private fun parseEntry(element: JsonElement, index: Int, expect: Expectation): SignedUpdateEntry {
++        val o = element as? JsonObject ?: fail(Reason.BAD_ENTRY, "entry $index is not an object")
++        try {
++            val url = o.string("url")
++            if (!expect.isAllowedUrl(url)) fail(Reason.BAD_ENTRY, "entry $index: URL not allowed")
++            val major = o.optionalBoolean("major") ?: false
++            val headline = o.optionalString("headline", HEADLINE_REGEX)
++            return SignedUpdateEntry(
++                filename = o.string("filename", FILENAME_REGEX),
++                version = o.string("version", VERSION_REGEX),
++                datetime = o.long("datetime", 1, MAX_TIMESTAMP),
++                type = o.string("type", RELEASE_TYPE_REGEX),
++                osSdkLevel = o.long("os_sdk_level", 1, 999).toInt(),
++                osPatchLevel = o.optionalString("os_patch_level", PATCH_LEVEL_REGEX),
++                size = o.long("size", 1, MAX_FILE_SIZE),
++                sha256 = o.string("sha256", SHA256_REGEX),
++                url = url,
++                major = major,
++                headline = headline,
++            )
++        } catch (e: SignedListException) {
++            if (e.reason == Reason.MALFORMED) throw SignedListException(Reason.BAD_ENTRY, "entry $index: ${e.message}")
++            throw e
++        }
++    }
++
++    companion object {
++        const val MAX_DOCUMENT_BYTES = 64 * 1024
++        const val MAX_ENTRIES = 64
++        const val TYPE_UPDATES = "updates"
++        const val SIGNATURE_ALGORITHM = "SHA256withECDSA"
++        const val MAX_CLOCK_SKEW_SECONDS = 24L * 3600
++        const val MAX_VALIDITY_SECONDS = 400L * 24 * 3600
++        const val MAX_TIMESTAMP = 4_102_444_800L // 2100-01-01
++        const val MAX_FILE_SIZE = 16L * 1024 * 1024 * 1024
++
++        private val KEY_ID_REGEX = Regex("^[a-z0-9-]{1,32}$")
++        private val FILENAME_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}\\.zip$")
++        private val VERSION_REGEX = Regex("^[A-Za-z0-9._+-]{1,32}$")
++        private val RELEASE_TYPE_REGEX = Regex("^[a-z]{1,16}$")
++        private val PATCH_LEVEL_REGEX = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
++        private val SHA256_REGEX = Regex("^[0-9a-f]{64}$")
++        private val HEADLINE_REGEX = Regex("^[^\\p{Cntrl}]{1,120}$")
++        private val TIME_REGEX = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$")
++        private val INTEGER_REGEX = Regex("^-?[0-9]{1,19}$")
++
++        private val json = Json { isLenient = false }
++
++        fun sha256Hex(bytes: ByteArray): String =
++            MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
++
++        private fun decodeKey(spki: String): PublicKey {
++            val key = KeyFactory.getInstance("EC")
++                .generatePublic(X509EncodedKeySpec(Base64.getDecoder().decode(spki)))
++            require(key is ECPublicKey && key.params.curve.field.fieldSize == 256) {
++                "trusted keys must be ECDSA P-256"
++            }
++            return key
++        }
++
++        private fun fail(reason: Reason, message: String): Nothing =
++            throw SignedListException(reason, message)
++
++        private fun decodeUtf8(bytes: ByteArray): String = try {
++            Charsets.UTF_8.newDecoder()
++                .onMalformedInput(CodingErrorAction.REPORT)
++                .onUnmappableCharacter(CodingErrorAction.REPORT)
++                .decode(ByteBuffer.wrap(bytes)).toString()
++        } catch (e: CharacterCodingException) {
++            fail(Reason.MALFORMED, "not UTF-8")
++        }
++
++        private fun decodeBase64(value: String, what: String): ByteArray = try {
++            Base64.getDecoder().decode(value)
++        } catch (e: IllegalArgumentException) {
++            fail(Reason.MALFORMED, "$what is not base64")
++        }
++
++        private fun parseObject(text: String, what: String): JsonObject {
++            val element = try {
++                json.parseToJsonElement(text)
++            } catch (e: Exception) {
++                fail(Reason.MALFORMED, "$what is not valid JSON")
++            }
++            return element as? JsonObject ?: fail(Reason.MALFORMED, "$what is not an object")
++        }
++
++        private fun JsonObject.primitive(name: String): JsonPrimitive =
++            this[name] as? JsonPrimitive ?: fail(Reason.MALFORMED, "$name missing")
++
++        private fun JsonObject.string(name: String, regex: Regex? = null): String {
++            val p = primitive(name)
++            if (!p.isString) fail(Reason.MALFORMED, "$name is not a string")
++            if (regex != null && !regex.matches(p.content)) fail(Reason.MALFORMED, "$name has a bad value")
++            return p.content
++        }
++
++        private fun JsonObject.optionalString(name: String, regex: Regex): String? {
++            val e = this[name]
++            if (e == null || e is JsonNull) return null
++            return string(name, regex)
++        }
++
++        private fun JsonObject.optionalBoolean(name: String): Boolean? {
++            val e = this[name]
++            if (e == null || e is JsonNull) return null
++            val p = e as? JsonPrimitive ?: fail(Reason.MALFORMED, "$name is not a boolean")
++            if (p.isString || (p.content != "true" && p.content != "false")) {
++                fail(Reason.MALFORMED, "$name is not a boolean")
++            }
++            return p.content == "true"
++        }
++
++        private fun JsonObject.long(name: String, min: Long = Long.MIN_VALUE, max: Long = Long.MAX_VALUE): Long {
++            val p = primitive(name)
++            if (p.isString || !INTEGER_REGEX.matches(p.content)) fail(Reason.MALFORMED, "$name is not an integer")
++            val v = p.content.toLongOrNull() ?: fail(Reason.MALFORMED, "$name is out of range")
++            if (v < min || v > max) fail(Reason.MALFORMED, "$name is out of range")
++            return v
++        }
++
++        private fun JsonObject.time(name: String): Long {
++            val s = string(name, TIME_REGEX)
++            return try {
++                Instant.parse(s).epochSecond
++            } catch (e: DateTimeParseException) {
++                fail(Reason.MALFORMED, "$name is not a valid time")
++            }
++        }
++    }
++}
++
++enum class Reason {
++    TOO_LARGE, MALFORMED, UNSUPPORTED_FORMAT, UNKNOWN_KEY, BAD_SIGNATURE, WRONG_TYPE,
++    WRONG_IMAGE, WRONG_CHANNEL, NOT_YET_VALID, EXPIRED, REPLAYED, BAD_ENTRY,
++}
++
++class SignedListException(val reason: Reason, message: String) : Exception(message)
++
++data class SignedUpdateList(
++    val keyId: String,
++    val image: String,
++    val channel: String,
++    val seq: Long,
++    val issuedAt: Long,
++    val expiresAt: Long,
++    val payloadSha256: String,
++    val updates: List<SignedUpdateEntry>,
++)
++
++data class SignedUpdateEntry(
++    val filename: String,
++    val version: String,
++    /** Build time of the update (ro.build.date.utc), seconds. */
++    val datetime: Long,
++    val type: String,
++    val osSdkLevel: Int,
++    val osPatchLevel: String?,
++    val size: Long,
++    val sha256: String,
++    val url: String,
++    /** Set by the developer for a major upgrade; allows it on this build. */
++    val major: Boolean,
++    /** Short text shown with a major upgrade. */
++    val headline: String?,
++)
+diff --git a/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt b/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt
+new file mode 100644
+index 0000000..4ad620f
+--- /dev/null
++++ b/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt
+@@ -0,0 +1,57 @@
++/*
++ * SPDX-FileCopyrightText: The LineageOS Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package org.lineageos.updater.signedlist
++
++/**
++ * A public key that may sign update lists.
++ *
++ * @property id the `key_id` the list envelope names.
++ * @property spki the X.509 SubjectPublicKeyInfo (DER, base64) of an ECDSA P-256 key.
++ */
++data class TrustedKey(val id: String, val spki: String)
++
++/**
++ * The public halves of the metadata keys. The private halves never leave the
++ * developer's PC; a list is only accepted when one of these keys signed it.
++ *
++ * To swap a key, replace a line between the BEGIN/END markers (the release
++ * tooling can do it) and rebuild. Keep the current key and the next key so a
++ * key can be rotated without stranding phones.
++ */
++object TrustedKeys {
++    /** Keys trusted on every build. */
++    val release: List<TrustedKey> = listOf(
++        // BEGIN RELEASE KEYS
++        // END RELEASE KEYS
++    )
++
++    /**
++     * Development keys. They are only trusted on debuggable builds, so a user
++     * build that still carries them refuses every list signed with them.
++     */
++    val development: List<TrustedKey> = listOf(
++        // BEGIN DEVELOPMENT KEYS
++        TrustedKey(
++            "test-meta-2026a",
++            "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAET70RzWq2ayGUdJn101FB7S5HiIBT6oJ3O6Q/Bk0UEjjhnSjYV/JFUinQIwloZfj0KsbwFVUvUNTsPz0JjGtz6w==",
++        ),
++        TrustedKey(
++            "test-meta-2026b",
++            "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAExUxW1rcjre397FKZC79IJPzLs1ljhQBlOZ3nmM8iKwBN6pWjcSRYzjZSQLgAZ8onw47wQDaTzycK2ZNplr/kIA==",
++        ),
++        // END DEVELOPMENT KEYS
++    )
++
++    /**
++     * The lowest list sequence number this build accepts, so a factory reset
++     * (which forgets the last seen sequence) cannot be used to replay an old list.
++     * Raise it in a release when older lists must never be accepted again.
++     */
++    const val MIN_SEQ = 1L
++
++    fun forBuild(debuggable: Boolean): List<TrustedKey> =
++        if (debuggable) release + development else release
++}
+diff --git a/app/src/main/java/org/lineageos/updater/signedlist/UpdateSources.kt b/app/src/main/java/org/lineageos/updater/signedlist/UpdateSources.kt
+new file mode 100644
+index 0000000..91921a2
+--- /dev/null
++++ b/app/src/main/java/org/lineageos/updater/signedlist/UpdateSources.kt
+@@ -0,0 +1,128 @@
++/*
++ * SPDX-FileCopyrightText: The LineageOS Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package org.lineageos.updater.signedlist
++
++import java.net.URI
++
++/**
++ * Where update lists come from and where update files may be downloaded from.
++ *
++ * Lists live at `<base>/v1/<image>/<channel>.json`, where image is
++ * `<device>_<variant>` (for example `o1s_ng`), so a build is only ever offered
++ * builds of its own variant.
++ */
++object UpdateSources {
++    const val GITHUB_REPO = "Macktherealonereally/Exynos-LineageOS-Mack-ROM"
++
++    /** Stable lists: static files in the project's GitHub repository. */
++    const val STABLE_BASE_URL = "https://raw.githubusercontent.com/$GITHUB_REPO/main/ota"
++
++    /** Tester lists: the check server, which needs a tester ID. */
++    const val TESTER_BASE_URL = "https://ota.mackthessd.org"
++
++    const val RELEASES_PAGE_URL = "https://github.com/$GITHUB_REPO/releases"
++
++    /** Header that carries the tester ID to the check server. */
++    const val TESTER_ID_HEADER = "X-Era-Id"
++
++    private val TESTER_ID_REGEX = Regex("^era_[0-9a-f]{32}$")
++    private val NAME_PART_REGEX = Regex("^[a-z0-9]{1,32}$")
++
++    private const val RELEASE_DOWNLOAD_PATH = "/$GITHUB_REPO/releases/download/"
++
++    /** Hosts GitHub redirects release downloads to. */
++    private val GITHUB_ASSET_HOSTS = setOf(
++        "release-assets.githubusercontent.com",
++        "objects.githubusercontent.com",
++    )
++
++    fun isValidTesterId(id: String) = TESTER_ID_REGEX.matches(id)
++
++    /** Returns `<device>_<variant>`, or null when either part is missing or odd. */
++    fun imageFor(device: String, variant: String): String? =
++        if (NAME_PART_REGEX.matches(device) && NAME_PART_REGEX.matches(variant)) {
++            "${device}_$variant"
++        } else {
++            null
++        }
++
++    fun listUrl(baseUrl: String, image: String, channel: Channel) =
++        "${baseUrl.trimEnd('/')}/v1/$image/${channel.id}.json"
++
++    /**
++     * Checks a debug base URL: HTTPS anywhere, or plain HTTP to this device only
++     * (for a test server reached through `adb reverse`).
++     */
++    fun isAcceptableTestBaseUrl(url: String): Boolean {
++        val uri = parse(url) ?: return false
++        return when (uri.scheme) {
++            "https" -> true
++            "http" -> uri.host == "127.0.0.1" || uri.host == "localhost"
++            else -> false
++        }
++    }
++
++    /** The origin (`scheme://host:port`) of [url], or null if it can't be parsed. */
++    fun originOf(url: String): String? {
++        val uri = parse(url) ?: return null
++        val port = if (uri.port == -1) defaultPort(uri.scheme) else uri.port
++        return "${uri.scheme}://${uri.host}:$port"
++    }
++
++    internal fun parse(url: String): URI? {
++        if (url.length > 2048 || url.any { it.isWhitespace() || it == '\\' }) return null
++        val uri = runCatching { URI(url) }.getOrNull() ?: return null
++        if (uri.scheme != "https" && uri.scheme != "http") return null
++        if (uri.rawUserInfo != null || uri.host.isNullOrEmpty()) return null
++        if (uri.host != uri.host.lowercase()) return null
++        return uri
++    }
++
++    private fun defaultPort(scheme: String) = if (scheme == "https") 443 else 80
++
++    /**
++     * Decides which URLs update files may come from.
++     *
++     * @param channel the channel the list was fetched for.
++     * @param testOrigin origin of the debug test server, or null.
++     */
++    class UrlPolicy(private val channel: Channel, private val testOrigin: String? = null) {
++        /** A file URL as written in a signed list. */
++        fun isAllowedDownload(url: String): Boolean {
++            val uri = parse(url) ?: return false
++            if (testOrigin != null && originOf(url) == testOrigin) return true
++            if (uri.scheme != "https" || (uri.port != -1 && uri.port != 443)) return false
++            if (uri.host == "github.com") {
++                val path = uri.rawPath ?: return false
++                return path.startsWith(RELEASE_DOWNLOAD_PATH) &&
++                        !path.contains("/../") && !path.contains("/./") &&
++                        path.length > RELEASE_DOWNLOAD_PATH.length
++            }
++            if (channel == Channel.TESTER) {
++                return uri.host == parse(TESTER_BASE_URL)?.host
++            }
++            return false
++        }
++
++        /** A URL a download was redirected to. */
++        fun isAllowedRedirect(url: String): Boolean {
++            if (isAllowedDownload(url)) return true
++            val uri = parse(url) ?: return false
++            return uri.scheme == "https" && (uri.port == -1 || uri.port == 443) &&
++                    uri.host in GITHUB_ASSET_HOSTS
++        }
++    }
++}
++
++/** Update channels. [id] is the name used in list paths and in the signed payload. */
++enum class Channel(val id: String) {
++    STABLE("stable"),
++    TESTER("beta");
++
++    companion object {
++        fun fromId(id: String?): Channel = entries.firstOrNull { it.id == id } ?: STABLE
++    }
++}
+diff --git a/app/src/main/java/org/lineageos/updater/updates/action/UpdateActionHandler.kt b/app/src/main/java/org/lineageos/updater/updates/action/UpdateActionHandler.kt
+index 8c0ab12..897d06b 100644
+--- a/app/src/main/java/org/lineageos/updater/updates/action/UpdateActionHandler.kt
++++ b/app/src/main/java/org/lineageos/updater/updates/action/UpdateActionHandler.kt
+@@ -262,7 +262,13 @@ class UpdateActionHandler(
+                         messageRes,
+                         buildInfoText,
+                         activity.getString(android.R.string.ok),
+-                    )
++                    ).let {
++                        if (update.isMajorUpgrade) {
++                            it + "\n\n" + activity.getString(R.string.apply_major_upgrade_warning)
++                        } else {
++                            it
++                        }
++                    }
+                 ),
+                 onConfirm = { Utils.triggerUpdate(activity, update.downloadId) },
+                 showDismiss = true,
+diff --git a/app/src/main/java/org/lineageos/updater/updates/state/UpdateItemStateMapper.kt b/app/src/main/java/org/lineageos/updater/updates/state/UpdateItemStateMapper.kt
+index 1b97368..90a36bb 100644
+--- a/app/src/main/java/org/lineageos/updater/updates/state/UpdateItemStateMapper.kt
++++ b/app/src/main/java/org/lineageos/updater/updates/state/UpdateItemStateMapper.kt
+@@ -176,6 +176,10 @@ class UpdateItemStateMapper(
+             status = state.titleRes?.let { context.getString(it) } ?: "",
+             fileSize = Formatter.formatShortFileSize(context, update.fileSize),
+             androidUpdateInfo = when {
++                update.isMajorUpgrade -> listOfNotNull(
++                    context.getString(R.string.list_major_upgrade_available),
++                    update.headline,
++                ).joinToString("\n")
+                 update.osSdkLevel > DeviceInfoUtils.sdkLevel ->
+                     context.getString(R.string.list_major_android_upgrade)
+                 update.osSdkLevel == DeviceInfoUtils.sdkLevel ->
+@@ -191,7 +195,9 @@ class UpdateItemStateMapper(
+             installNote = when (state.installBlockedReason) {
+                 InstallUtils.BlockedReason.DOWNGRADE -> R.string.list_downgrade_blocked
+                 InstallUtils.BlockedReason.VERSION_UNSUPPORTED -> R.string.list_major_upgrade_recovery_install
+-                InstallUtils.BlockedReason.NONE -> R.string.list_full_install
++                InstallUtils.BlockedReason.NONE ->
++                    if (update.isMajorUpgrade) R.string.list_major_upgrade_note
++                    else R.string.list_full_install
+             },
+             progress = progress,
+             actions = actions,
+diff --git a/app/src/main/java/org/lineageos/updater/updatescheck/UpdatesCheck.kt b/app/src/main/java/org/lineageos/updater/updatescheck/UpdatesCheck.kt
+index 9609642..e7ff6e7 100644
+--- a/app/src/main/java/org/lineageos/updater/updatescheck/UpdatesCheck.kt
++++ b/app/src/main/java/org/lineageos/updater/updatescheck/UpdatesCheck.kt
+@@ -52,7 +52,8 @@ sealed interface UpdatesCheckState {
+     data object Idle : UpdatesCheckState
+     data object Checking : UpdatesCheckState
+     data object NoInternet : UpdatesCheckState
+-    data object Error : UpdatesCheckState
++    data class Error(@param:StringRes val messageRes: Int = R.string.updates_check_failed) :
++        UpdatesCheckState
+ }
+ 
+ data class UpdatesCheckModel(
+@@ -68,7 +69,7 @@ class UpdatesCheckUiState internal constructor(
+         UpdatesCheckState.Idle -> false
+         UpdatesCheckState.Checking,
+         UpdatesCheckState.NoInternet,
+-        UpdatesCheckState.Error -> true
++        is UpdatesCheckState.Error -> true
+     }
+ }
+ 
+@@ -104,9 +105,9 @@ fun UpdatesCheck(
+                 iterations = 1,
+             )
+ 
+-            UpdatesCheckState.Error -> StatusContent(
++            is UpdatesCheckState.Error -> StatusContent(
+                 R.raw.sysupdater_error,
+-                R.string.updates_check_failed,
++                uiState.displayedState.messageRes,
+                 iterations = 1,
+             )
+         }
+diff --git a/app/src/main/java/org/lineageos/updater/updatescheck/UpdatesCheckWorker.kt b/app/src/main/java/org/lineageos/updater/updatescheck/UpdatesCheckWorker.kt
+index 49dce2a..56a5dc4 100644
+--- a/app/src/main/java/org/lineageos/updater/updatescheck/UpdatesCheckWorker.kt
++++ b/app/src/main/java/org/lineageos/updater/updatescheck/UpdatesCheckWorker.kt
+@@ -23,6 +23,7 @@ import kotlinx.coroutines.SupervisorJob
+ import kotlinx.coroutines.launch
+ import org.lineageos.updater.UpdaterApplication
+ import org.lineageos.updater.data.CheckInterval
++import org.lineageos.updater.data.source.network.UpdateCheckException
+ import kotlin.time.Duration.Companion.hours
+ import kotlin.time.toJavaDuration
+ 
+@@ -38,6 +39,10 @@ class UpdatesCheckWorker(
+                 application.appStateRepository.setLastCheckedTimestamp(fetchedAt)
+             }
+             Result.success()
++        } catch (e: UpdateCheckException) {
++            // Retrying won't help until the list or the settings change.
++            Log.e(TAG, "Update check failed: ${e.kind}", e)
++            Result.failure()
+         } catch (e: Exception) {
+             Log.e(TAG, "Update check failed", e)
+             Result.retry()
+diff --git a/app/src/main/java/org/lineageos/updater/util/InstallUtils.kt b/app/src/main/java/org/lineageos/updater/util/InstallUtils.kt
+index 4a0da3c..8fa9b93 100644
+--- a/app/src/main/java/org/lineageos/updater/util/InstallUtils.kt
++++ b/app/src/main/java/org/lineageos/updater/util/InstallUtils.kt
+@@ -27,7 +27,8 @@ object InstallUtils {
+                 (update.timestamp < DeviceInfoUtils.buildDateTimestamp ||
+                         update.osSdkLevel < DeviceInfoUtils.sdkLevel) -> BlockedReason.DOWNGRADE
+ 
+-        !DeviceInfoUtils.isMajorUpdateAllowed &&
++        // A major upgrade is allowed when the signed update list marks it as one.
++        !DeviceInfoUtils.isMajorUpdateAllowed && !update.isMajorUpgrade &&
+                 update.osSdkLevel > DeviceInfoUtils.sdkLevel -> BlockedReason.VERSION_UNSUPPORTED
+ 
+         else -> BlockedReason.NONE
+diff --git a/app/src/main/res/values/config.xml b/app/src/main/res/values/config.xml
+index b4f696a..1cc31f0 100644
+--- a/app/src/main/res/values/config.xml
++++ b/app/src/main/res/values/config.xml
+@@ -17,5 +17,5 @@
+     <color name="brand_sheen">#EADDFF</color>
+ 
+     <!-- URL template for opening the device-specific downloads page from the update menu. -->
+-    <string name="menu_downloads_url" translatable="false">https://download.lineageos.org/devices/<xliff:g id="device_name">%1$s</xliff:g>/builds</string>
++    <string name="menu_downloads_url" translatable="false">https://github.com/Macktherealonereally/Exynos-LineageOS-Mack-ROM/releases<xliff:g id="device_name" example="o1s">%1$.0s</xliff:g></string>
+ </resources>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index df56e15..4ea5a53 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -24,7 +24,6 @@
+           {type} - Build type
+           {incr} - Incremental version
+     -->
+-    <string name="updater_server_url" translatable="false">https://download.lineageos.org/api/v2/devices/{device}/builds</string>
+ 
+     <string name="verification_failed_notification">Verification failed</string>
+     <string name="verifying_download_notification">Verifying update</string>
+@@ -71,6 +70,24 @@
+     <string name="checking_for_updates">Checking for updates</string>
+     <string name="check_your_internet_connection">Check your internet connection</string>
+     <string name="updates_check_failed">The update check failed. Try again later.</string>
++    <string name="updates_check_unverified">The update list couldn\'t be verified, so it was ignored. Try again later.</string>
++    <string name="updates_check_not_configured">This build can\'t check for updates because it doesn\'t say which edition it is.</string>
++    <string name="updates_check_tester_id_missing">Enter your tester ID in the update preferences to use the tester channel.</string>
++    <string name="updates_check_tester_id_rejected">The tester ID wasn\'t accepted. Check it in the update preferences.</string>
++
++    <!-- Update channel -->
++    <string name="pref_category_channel">Update channel</string>
++    <string name="channel_title">Channel</string>
++    <string name="channel_stable">Stable</string>
++    <string name="channel_tester">Tester</string>
++    <string name="channel_tester_warning_title">Switch to the tester channel?</string>
++    <string name="channel_tester_warning_message">Test builds arrive earlier and may have bugs that stop your phone from working normally. Back up your data first.\n\nThe tester channel needs a tester ID. If you switch back to stable later, you only get stable builds that are newer than the one you have.</string>
++    <string name="channel_tester_confirm">Switch</string>
++    <string name="tester_id_title">Tester ID</string>
++    <string name="tester_id_hint">Tester ID</string>
++    <string name="tester_id_invalid">A tester ID is era_ followed by 32 characters (0–9, a–f).</string>
++    <string name="tester_id_summary_set">Set</string>
++    <string name="tester_id_summary_not_set">Not set. Needed for the tester channel.</string>
+     <string name="header_last_updates_check_time">Last checked: <xliff:g id="time" example="01:23">%1$s</xliff:g></string>
+     <string name="header_last_updates_check">Last checked: <xliff:g id="date" example="Jan 12">%1$s</xliff:g> (<xliff:g id="time" example="01:23">%2$s</xliff:g>)</string>
+ 
+@@ -131,6 +148,9 @@
+     <string name="list_update_size">Update size: <xliff:g id="size" example="1.34 GB">%1$s</xliff:g></string>
+     <string name="list_security_update">Security update: <xliff:g id="date" example="Jan 2026">%1$s</xliff:g></string>
+     <string name="list_major_android_upgrade">Major Android upgrade</string>
++    <string name="list_major_upgrade_available">A major upgrade is available</string>
++    <string name="list_major_upgrade_note">Major upgrade: installs like a normal update. Back up your data first.</string>
++    <string name="apply_major_upgrade_warning">This is a major upgrade. Back up your data before you continue.</string>
+     <string name="list_full_install">Full install: Safe to install over any previous build</string>
+     <string name="list_major_upgrade_recovery_install">Major <xliff:g id="brand_name" example="LineageOS">%1$s</xliff:g> version upgrades must be installed manually. Refer to your device\'s guide to continue.</string>
+     <string name="list_downgrade_blocked">This build is older than the installed system and cannot be applied.</string>
+@@ -174,7 +194,7 @@
+ 
+     <string name="blocked_update_dialog_title">Update blocked</string>
+     <string name="blocked_update_dialog_message">This update cannot be installed using the updater app.  Please read <xliff:g id="info_url">%1$s</xliff:g> for more information.</string>
+-    <string name="blocked_update_info_url" translatable="false">https://wiki.lineageos.org/devices/<xliff:g id="device_name">%1$s</xliff:g>/upgrade/</string>
++    <string name="blocked_update_info_url" translatable="false">https://github.com/Macktherealonereally/Exynos-LineageOS-Mack-ROM/releases<xliff:g id="device_name" example="o1s">%1$.0s</xliff:g></string>
+ 
+     <string name="blocked_update_dialog_title_downgrade">Downgrade blocked</string>
+     <string name="blocked_update_dialog_message_downgrade">This update is older than the current system and cannot be installed.</string>
+diff --git a/app/src/main/res/xml/network_security_config.xml b/app/src/main/res/xml/network_security_config.xml
+new file mode 100644
+index 0000000..43d87ea
+--- /dev/null
++++ b/app/src/main/res/xml/network_security_config.xml
+@@ -0,0 +1,14 @@
++<?xml version="1.0" encoding="utf-8"?>
++<!--
++     SPDX-FileCopyrightText: The LineageOS Project
++     SPDX-License-Identifier: Apache-2.0
++-->
++<!-- HTTPS only, except plain HTTP to this device itself: a local test server for
++     update lists (reached through adb reverse) on debuggable builds. -->
++<network-security-config>
++    <base-config cleartextTrafficPermitted="false" />
++    <domain-config cleartextTrafficPermitted="true">
++        <domain includeSubdomains="false">127.0.0.1</domain>
++        <domain includeSubdomains="false">localhost</domain>
++    </domain-config>
++</network-security-config>
+diff --git a/app/src/test/java/org/lineageos/updater/signedlist/SignedListVerifierTest.kt b/app/src/test/java/org/lineageos/updater/signedlist/SignedListVerifierTest.kt
+new file mode 100644
+index 0000000..3fd6223
+--- /dev/null
++++ b/app/src/test/java/org/lineageos/updater/signedlist/SignedListVerifierTest.kt
+@@ -0,0 +1,257 @@
++/*
++ * SPDX-FileCopyrightText: The LineageOS Project
++ * SPDX-License-Identifier: Apache-2.0
++ */
++
++package org.lineageos.updater.signedlist
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Assert.fail
++import org.junit.Test
++import java.util.Base64
++
++/**
++ * Host tests for [SignedListVerifier] and [UpdateSources]. The fixtures were
++ * written by the release tooling with the development keys at a fixed time
++ * ([NOW]), so they also check that the tooling and the app agree.
++ */
++class SignedListVerifierTest {
++
++    private val verifier = SignedListVerifier(TrustedKeys.development)
++    private val stablePolicy = UpdateSources.UrlPolicy(Channel.STABLE)
++    private val testerPolicy = UpdateSources.UrlPolicy(Channel.TESTER)
++
++    private fun fixture(name: String): ByteArray =
++        javaClass.getResourceAsStream("/signedlist/$name")!!.use { it.readBytes() }
++
++    private fun expect(
++        image: String = "o1s_ng",
++        channel: String = "stable",
++        now: Long = NOW,
++        lastSeq: Long = 0,
++        lastSha: String? = null,
++        highestIssuedAt: Long = 0,
++        minSeq: Long = TrustedKeys.MIN_SEQ,
++        policy: UpdateSources.UrlPolicy = stablePolicy,
++    ) = SignedListVerifier.Expectation(
++        image, channel, now, lastSeq, lastSha, highestIssuedAt, minSeq, policy::isAllowedDownload,
++    )
++
++    private fun assertRejected(reason: Reason, raw: ByteArray, expectation: SignedListVerifier.Expectation) {
++        try {
++            verifier.verifyUpdateList(raw, expectation)
++            fail("expected $reason")
++        } catch (e: SignedListException) {
++            assertEquals(e.message, reason, e.reason)
++        }
++    }
++
++    /** Re-encodes the envelope with [transform] applied to the field map (as raw JSON text). */
++    private fun editEnvelope(raw: ByteArray, transform: (String) -> String) =
++        transform(String(raw)).toByteArray()
++
++    private fun payloadOf(raw: ByteArray): String {
++        val b64 = Regex("\"payload\": \"([^\"]+)\"").find(String(raw))!!.groupValues[1]
++        return String(Base64.getDecoder().decode(b64))
++    }
++
++    @Test
++    fun goodListIsAccepted() {
++        val list = verifier.verifyUpdateList(fixture("stable-ng-seq6.json"), expect())
++        assertEquals("o1s_ng", list.image)
++        assertEquals(6, list.seq)
++        assertEquals("test-meta-2026a", list.keyId)
++        assertEquals(2, list.updates.size)
++        val major = list.updates[0]
++        assertTrue(major.major)
++        assertEquals("Test headline", major.headline)
++        assertEquals(99, major.osSdkLevel)
++        val normal = list.updates[1]
++        assertFalse(normal.major)
++        assertNull(normal.headline)
++        assertEquals(1794100000L, normal.datetime)
++        assertEquals(64, normal.sha256.length)
++    }
++
++    @Test
++    fun nextKeyIsAccepted() {
++        val list = verifier.verifyUpdateList(fixture("stable-ng-seq6-next-key.json"), expect())
++        assertEquals("test-meta-2026b", list.keyId)
++    }
++
++    @Test
++    fun developmentKeysAreNotTrustedOnUserBuilds() {
++        val userVerifier = SignedListVerifier(TrustedKeys.forBuild(debuggable = false))
++        try {
++            userVerifier.verifyUpdateList(fixture("stable-ng-seq6.json"), expect())
++            fail("development key accepted on a user build")
++        } catch (e: SignedListException) {
++            assertEquals(Reason.UNKNOWN_KEY, e.reason)
++        }
++    }
++
++    @Test
++    fun tamperedPayloadIsRejected() {
++        val raw = fixture("stable-ng-seq6.json")
++        val payload = payloadOf(raw)
++        val tampered = payload.replace("\"seq\":6", "\"seq\":7")
++        val b64 = Base64.getEncoder().encodeToString(tampered.toByteArray())
++        val edited = editEnvelope(raw) {
++            it.replace(Regex("\"payload\": \"[^\"]+\""), "\"payload\": \"$b64\"")
++        }
++        assertRejected(Reason.BAD_SIGNATURE, edited, expect())
++    }
++
++    @Test
++    fun foreignKeyUsingATrustedKeyIdIsRejected() {
++        assertRejected(Reason.BAD_SIGNATURE, fixture("stable-ng-rogue-key.json"), expect())
++    }
++
++    @Test
++    fun unknownKeyIdIsRejected() {
++        val edited = editEnvelope(fixture("stable-ng-seq6.json")) {
++            it.replace("\"test-meta-2026a\"", "\"someone-else\"")
++        }
++        assertRejected(Reason.UNKNOWN_KEY, edited, expect())
++    }
++
++    @Test
++    fun wrongVariantIsRejected() {
++        assertRejected(Reason.WRONG_IMAGE, fixture("stable-mtg-seq7.json"), expect(image = "o1s_ng"))
++        assertRejected(Reason.WRONG_IMAGE, fixture("stable-ng-seq6.json"), expect(image = "o1s_amtg"))
++    }
++
++    @Test
++    fun wrongChannelIsRejected() {
++        assertRejected(Reason.WRONG_CHANNEL, fixture("beta-ng-seq1.json"), expect(channel = "stable"))
++        assertRejected(
++            Reason.WRONG_CHANNEL, fixture("stable-ng-seq6.json"),
++            expect(channel = "beta", policy = testerPolicy),
++        )
++        val list = verifier.verifyUpdateList(
++            fixture("beta-ng-seq1.json"), expect(channel = "beta", policy = testerPolicy)
++        )
++        assertEquals("beta", list.channel)
++    }
++
++    @Test
++    fun expiredListIsRejected() {
++        val list = verifier.verifyUpdateList(fixture("stable-ng-seq6.json"), expect())
++        assertRejected(Reason.EXPIRED, fixture("stable-ng-seq6.json"), expect(now = list.expiresAt))
++        // A clock set back does not revive it once a later list was seen.
++        assertRejected(
++            Reason.EXPIRED, fixture("stable-ng-seq6.json"),
++            expect(highestIssuedAt = list.expiresAt + 1),
++        )
++    }
++
++    @Test
++    fun listFromTheFutureIsRejected() {
++        assertRejected(Reason.NOT_YET_VALID, fixture("stable-ng-seq6.json"), expect(now = NOW - 3 * 86400))
++    }
++
++    @Test
++    fun olderSeqIsRejected() {
++        assertRejected(Reason.REPLAYED, fixture("stable-ng-seq6.json"), expect(lastSeq = 7))
++        assertRejected(Reason.REPLAYED, fixture("stable-ng-seq6.json"), expect(minSeq = 7))
++    }
++
++    @Test
++    fun sameSeqOnlyForTheSameList() {
++        val first = verifier.verifyUpdateList(fixture("stable-ng-seq6.json"), expect())
++        verifier.verifyUpdateList(
++            fixture("stable-ng-seq6.json"), expect(lastSeq = 6, lastSha = first.payloadSha256)
++        )
++        // Same seq as the last accepted list, but different signed bytes.
++        assertRejected(
++            Reason.REPLAYED, fixture("stable-ng-seq6.json"),
++            expect(lastSeq = 6, lastSha = "0".repeat(64)),
++        )
++    }
++
++    @Test
++    fun oversizeListIsRejected() {
++        val raw = fixture("stable-ng-seq6.json")
++        val big = String(raw).trimEnd().removeSuffix("}") +
++                ",\"pad\":\"" + "x".repeat(SignedListVerifier.MAX_DOCUMENT_BYTES) + "\"}"
++        assertRejected(Reason.TOO_LARGE, big.toByteArray(), expect())
++    }
++
++    @Test
++    fun malformedInputIsRejected() {
++        assertRejected(Reason.MALFORMED, byteArrayOf(0xff.toByte(), 0xfe.toByte()), expect())
++        assertRejected(Reason.MALFORMED, "[]".toByteArray(), expect())
++        assertRejected(Reason.MALFORMED, "{\"format\":1}".toByteArray(), expect())
++        assertRejected(
++            Reason.UNSUPPORTED_FORMAT,
++            editEnvelope(fixture("stable-ng-seq6.json")) { it.replace("\"format\": 1", "\"format\": 2") },
++            expect(),
++        )
++        assertRejected(
++            Reason.MALFORMED,
++            editEnvelope(fixture("stable-ng-seq6.json")) { it.replace("\"payload\": \"", "\"payload\": \"!") },
++            expect(),
++        )
++    }
++
++    @Test
++    fun entryUrlsMustBeAllowed() {
++        // The fixtures point at the project's GitHub releases; a policy that allows
++        // nothing must turn that into a rejected entry.
++        val none = SignedListVerifier.Expectation("o1s_ng", "stable", NOW, isAllowedUrl = { false })
++        assertRejected(Reason.BAD_ENTRY, fixture("stable-ng-seq6.json"), none)
++    }
++
++    @Test
++    fun urlPolicy() {
++        val gh = "https://github.com/${UpdateSources.GITHUB_REPO}/releases/download/tag/file-NG.zip"
++        assertTrue(stablePolicy.isAllowedDownload(gh))
++        assertFalse(stablePolicy.isAllowedDownload(gh.replace("https://", "http://")))
++        assertFalse(stablePolicy.isAllowedDownload("https://github.com/someone/else/releases/download/t/f.zip"))
++        assertFalse(stablePolicy.isAllowedDownload("https://github.com/${UpdateSources.GITHUB_REPO}/raw/main/f.zip"))
++        assertFalse(stablePolicy.isAllowedDownload("https://evil@github.com/${UpdateSources.GITHUB_REPO}/releases/download/t/f.zip"))
++        assertFalse(stablePolicy.isAllowedDownload("https://github.com:8443/${UpdateSources.GITHUB_REPO}/releases/download/t/f.zip"))
++        assertFalse(stablePolicy.isAllowedDownload("https://GITHUB.com/${UpdateSources.GITHUB_REPO}/releases/download/t/f.zip"))
++        assertFalse(stablePolicy.isAllowedDownload("https://github.com/${UpdateSources.GITHUB_REPO}/releases/download/../../x"))
++        val vps = UpdateSources.TESTER_BASE_URL + "/files/f.zip"
++        assertFalse(stablePolicy.isAllowedDownload(vps))
++        assertTrue(testerPolicy.isAllowedDownload(vps))
++        assertTrue(stablePolicy.isAllowedRedirect("https://release-assets.githubusercontent.com/github-production-release-asset/1/2"))
++        assertTrue(stablePolicy.isAllowedRedirect("https://objects.githubusercontent.com/x"))
++        assertFalse(stablePolicy.isAllowedDownload("https://release-assets.githubusercontent.com/x"))
++        assertFalse(stablePolicy.isAllowedRedirect("http://release-assets.githubusercontent.com/x"))
++        assertFalse(stablePolicy.isAllowedRedirect("https://evil.githubusercontent.com.example.org/x"))
++        val test = UpdateSources.UrlPolicy(Channel.STABLE, UpdateSources.originOf("http://127.0.0.1:8080"))
++        assertTrue(test.isAllowedDownload("http://127.0.0.1:8080/files/f.zip"))
++        assertFalse(test.isAllowedDownload("http://127.0.0.1:8081/files/f.zip"))
++    }
++
++    @Test
++    fun sourcesHelpers() {
++        assertEquals("o1s_ng", UpdateSources.imageFor("o1s", "ng"))
++        assertNull(UpdateSources.imageFor("o1s", ""))
++        assertNull(UpdateSources.imageFor("o1s", "NG"))
++        assertNull(UpdateSources.imageFor("o1s/..", "ng"))
++        assertEquals(
++            "https://example.org/ota/v1/o1s_ng/beta.json",
++            UpdateSources.listUrl("https://example.org/ota/", "o1s_ng", Channel.TESTER),
++        )
++        assertTrue(UpdateSources.isValidTesterId("era_0123456789abcdef0123456789abcdef"))
++        assertFalse(UpdateSources.isValidTesterId("era_0123456789ABCDEF0123456789abcdef"))
++        assertFalse(UpdateSources.isValidTesterId("era_123"))
++        assertTrue(UpdateSources.isAcceptableTestBaseUrl("http://127.0.0.1:8080"))
++        assertTrue(UpdateSources.isAcceptableTestBaseUrl("https://staging.example.org"))
++        assertFalse(UpdateSources.isAcceptableTestBaseUrl("http://192.168.1.2:8080"))
++        assertFalse(UpdateSources.isAcceptableTestBaseUrl("file:///sdcard/x.json"))
++        assertEquals(Channel.STABLE, Channel.fromId(null))
++        assertEquals(Channel.TESTER, Channel.fromId("beta"))
++    }
++
++    companion object {
++        /** The time the fixtures were signed at (2026-11-09). */
++        const val NOW = 1794200000L
++    }
++}
+diff --git a/app/src/test/resources/signedlist/beta-ng-seq1.json b/app/src/test/resources/signedlist/beta-ng-seq1.json
+new file mode 100644
+index 0000000..3475f89
+--- /dev/null
++++ b/app/src/test/resources/signedlist/beta-ng-seq1.json
+@@ -0,0 +1,6 @@
++{
++ "format": 1,
++ "key_id": "test-meta-2026a",
++ "payload": "eyJmb3JtYXQiOjEsInR5cGUiOiJ1cGRhdGVzIiwiaW1hZ2UiOiJvMXNfbmciLCJjaGFubmVsIjoiYmV0YSIsInNlcSI6MSwiaXNzdWVkX2F0IjoiMjAyNi0xMS0wOVQwNDo1MzoyMFoiLCJleHBpcmVzX2F0IjoiMjAyNi0xMS0yM1QwNDo1MzoyMFoiLCJ1cGRhdGVzIjpbeyJmaWxlbmFtZSI6InRlc3QtdXBkYXRlLU5HLnppcCIsInZlcnNpb24iOiIyMy4yIiwiZGF0ZXRpbWUiOjE3OTQxMDAwMDAsInR5cGUiOiJ1bm9mZmljaWFsIiwib3Nfc2RrX2xldmVsIjozNiwib3NfcGF0Y2hfbGV2ZWwiOiIyMDI2LTExLTAxIiwic2l6ZSI6MTM2NSwic2hhMjU2IjoiZGJiZDBjYjJjMDFkYWJhYjMzMTU1ZWRkNTBkNjFlNjg5M2ZjMWMxNzgyMDdiY2UzNWUwNGRmYTU1NjBhMTlkNSIsInVybCI6Imh0dHBzOi8vZ2l0aHViLmNvbS9NYWNrdGhlcmVhbG9uZXJlYWxseS9FeHlub3MtTGluZWFnZU9TLU1hY2stUk9NL3JlbGVhc2VzL2Rvd25sb2FkL3Rlc3QvdGVzdC11cGRhdGUtTkcuemlwIn1dfQ==",
++ "sig": "MEUCIQDSr4Wc9wQTzuWJgzCbPfFwv/TAbkqdyZ3IsH3gg3jWNQIgVO+sGhdEEYOvgw7tCx3H7f15OqvkpZc80KDpJZS4vu0="
++}
+diff --git a/app/src/test/resources/signedlist/stable-mtg-seq7.json b/app/src/test/resources/signedlist/stable-mtg-seq7.json
+new file mode 100644
+index 0000000..e7228ea
+--- /dev/null
++++ b/app/src/test/resources/signedlist/stable-mtg-seq7.json
+@@ -0,0 +1,6 @@
++{
++ "format": 1,
++ "key_id": "test-meta-2026a",
++ "payload": "eyJmb3JtYXQiOjEsInR5cGUiOiJ1cGRhdGVzIiwiaW1hZ2UiOiJvMXNfbXRnIiwiY2hhbm5lbCI6InN0YWJsZSIsInNlcSI6NywiaXNzdWVkX2F0IjoiMjAyNi0xMS0wOVQwNDo1MzoyMFoiLCJleHBpcmVzX2F0IjoiMjAyNi0xMi0wOVQwNDo1MzoyMFoiLCJ1cGRhdGVzIjpbeyJmaWxlbmFtZSI6InRlc3QtdXBkYXRlLU1URy56aXAiLCJ2ZXJzaW9uIjoiMjMuMiIsImRhdGV0aW1lIjoxNzk0MTAwMDAwLCJ0eXBlIjoidW5vZmZpY2lhbCIsIm9zX3Nka19sZXZlbCI6MzYsIm9zX3BhdGNoX2xldmVsIjoiMjAyNi0xMS0wMSIsInNpemUiOjEzNjUsInNoYTI1NiI6ImRiYmQwY2IyYzAxZGFiYWIzMzE1NWVkZDUwZDYxZTY4OTNmYzFjMTc4MjA3YmNlMzVlMDRkZmE1NTYwYTE5ZDUiLCJ1cmwiOiJodHRwczovL2dpdGh1Yi5jb20vTWFja3RoZXJlYWxvbmVyZWFsbHkvRXh5bm9zLUxpbmVhZ2VPUy1NYWNrLVJPTS9yZWxlYXNlcy9kb3dubG9hZC90ZXN0L3Rlc3QtdXBkYXRlLU1URy56aXAifV19",
++ "sig": "MEUCIGgQE54MwS7Zu/t/ps6wkWE1lz41CoO4ou9jIiEh9Xk9AiEA65p4+oFUj4detQAKgrDqhbmNr1zL2Am++lZkQC8yS/Q="
++}
+diff --git a/app/src/test/resources/signedlist/stable-ng-rogue-key.json b/app/src/test/resources/signedlist/stable-ng-rogue-key.json
+new file mode 100644
+index 0000000..3d25332
+--- /dev/null
++++ b/app/src/test/resources/signedlist/stable-ng-rogue-key.json
+@@ -0,0 +1,6 @@
++{
++ "format": 1,
++ "key_id": "test-meta-2026a",
++ "payload": "eyJmb3JtYXQiOjEsInR5cGUiOiJ1cGRhdGVzIiwiaW1hZ2UiOiJvMXNfbmciLCJjaGFubmVsIjoic3RhYmxlIiwic2VxIjo5LCJpc3N1ZWRfYXQiOiIyMDI2LTExLTA5VDA0OjUzOjIwWiIsImV4cGlyZXNfYXQiOiIyMDI2LTEyLTA5VDA0OjUzOjIwWiIsInVwZGF0ZXMiOlt7ImZpbGVuYW1lIjoidGVzdC11cGRhdGUtTkcuemlwIiwidmVyc2lvbiI6IjIzLjIiLCJkYXRldGltZSI6MTc5NDEwMDAwMCwidHlwZSI6InVub2ZmaWNpYWwiLCJvc19zZGtfbGV2ZWwiOjM2LCJvc19wYXRjaF9sZXZlbCI6IjIwMjYtMTEtMDEiLCJzaXplIjoxMzY1LCJzaGEyNTYiOiJkYmJkMGNiMmMwMWRhYmFiMzMxNTVlZGQ1MGQ2MWU2ODkzZmMxYzE3ODIwN2JjZTM1ZTA0ZGZhNTU2MGExOWQ1IiwidXJsIjoiaHR0cHM6Ly9naXRodWIuY29tL01hY2t0aGVyZWFsb25lcmVhbGx5L0V4eW5vcy1MaW5lYWdlT1MtTWFjay1ST00vcmVsZWFzZXMvZG93bmxvYWQvdGVzdC90ZXN0LXVwZGF0ZS1ORy56aXAifV19",
++ "sig": "MEUCIG/smm8+OZ52+9YfR/eR+4kGPrHDNCZ0GoCSPNUNjm+gAiEA6KHPOq4U64cr6Fzmdm98Qe8YonGTnEukBksNxnyQsJo="
++}
+diff --git a/app/src/test/resources/signedlist/stable-ng-seq6-next-key.json b/app/src/test/resources/signedlist/stable-ng-seq6-next-key.json
+new file mode 100644
+index 0000000..d6304d8
+--- /dev/null
++++ b/app/src/test/resources/signedlist/stable-ng-seq6-next-key.json
+@@ -0,0 +1,6 @@
++{
++ "format": 1,
++ "key_id": "test-meta-2026b",
++ "payload": "eyJmb3JtYXQiOjEsInR5cGUiOiJ1cGRhdGVzIiwiaW1hZ2UiOiJvMXNfbmciLCJjaGFubmVsIjoic3RhYmxlIiwic2VxIjo2LCJpc3N1ZWRfYXQiOiIyMDI2LTExLTA5VDA0OjUzOjIwWiIsImV4cGlyZXNfYXQiOiIyMDI2LTEyLTA5VDA0OjUzOjIwWiIsInVwZGF0ZXMiOlt7ImZpbGVuYW1lIjoidGVzdC1tYWpvci1ORy56aXAiLCJ2ZXJzaW9uIjoiOTkuMCIsImRhdGV0aW1lIjoxNzk0MTAwMDAwLCJ0eXBlIjoidW5vZmZpY2lhbCIsIm9zX3Nka19sZXZlbCI6OTksIm9zX3BhdGNoX2xldmVsIjoiMjAyNi0xMS0wMSIsInNpemUiOjEzNjUsInNoYTI1NiI6IjQzYWE4Y2E2ZGQ3OWMwOGM2MzExYzFhODZiNzNjMTZlMjM4ZTlmZWU0NzcxZTU3MWE1YmZlOGE1ZTQ4YjY5YmEiLCJ1cmwiOiJodHRwczovL2dpdGh1Yi5jb20vTWFja3RoZXJlYWxvbmVyZWFsbHkvRXh5bm9zLUxpbmVhZ2VPUy1NYWNrLVJPTS9yZWxlYXNlcy9kb3dubG9hZC90ZXN0L3Rlc3QtbWFqb3ItTkcuemlwIiwibWFqb3IiOnRydWUsImhlYWRsaW5lIjoiVGVzdCBoZWFkbGluZSJ9LHsiZmlsZW5hbWUiOiJ0ZXN0LXVwZGF0ZS1ORy56aXAiLCJ2ZXJzaW9uIjoiMjMuMiIsImRhdGV0aW1lIjoxNzk0MTAwMDAwLCJ0eXBlIjoidW5vZmZpY2lhbCIsIm9zX3Nka19sZXZlbCI6MzYsIm9zX3BhdGNoX2xldmVsIjoiMjAyNi0xMS0wMSIsInNpemUiOjEzNjUsInNoYTI1NiI6ImRiYmQwY2IyYzAxZGFiYWIzMzE1NWVkZDUwZDYxZTY4OTNmYzFjMTc4MjA3YmNlMzVlMDRkZmE1NTYwYTE5ZDUiLCJ1cmwiOiJodHRwczovL2dpdGh1Yi5jb20vTWFja3RoZXJlYWxvbmVyZWFsbHkvRXh5bm9zLUxpbmVhZ2VPUy1NYWNrLVJPTS9yZWxlYXNlcy9kb3dubG9hZC90ZXN0L3Rlc3QtdXBkYXRlLU5HLnppcCJ9XX0=",
++ "sig": "MEQCIGN+6/yHTPGIowshN203DSAvQeGtm0NGg6w7hDolVyRRAiBym17Yg0DqOhzq7lwhsCvldERcV4D/dBjnKD4DjnOLkQ=="
++}
+diff --git a/app/src/test/resources/signedlist/stable-ng-seq6.json b/app/src/test/resources/signedlist/stable-ng-seq6.json
+new file mode 100644
+index 0000000..6719a06
+--- /dev/null
++++ b/app/src/test/resources/signedlist/stable-ng-seq6.json
+@@ -0,0 +1,6 @@
++{
++ "format": 1,
++ "key_id": "test-meta-2026a",
++ "payload": "eyJmb3JtYXQiOjEsInR5cGUiOiJ1cGRhdGVzIiwiaW1hZ2UiOiJvMXNfbmciLCJjaGFubmVsIjoic3RhYmxlIiwic2VxIjo2LCJpc3N1ZWRfYXQiOiIyMDI2LTExLTA5VDA0OjUzOjIwWiIsImV4cGlyZXNfYXQiOiIyMDI2LTEyLTA5VDA0OjUzOjIwWiIsInVwZGF0ZXMiOlt7ImZpbGVuYW1lIjoidGVzdC1tYWpvci1ORy56aXAiLCJ2ZXJzaW9uIjoiOTkuMCIsImRhdGV0aW1lIjoxNzk0MTAwMDAwLCJ0eXBlIjoidW5vZmZpY2lhbCIsIm9zX3Nka19sZXZlbCI6OTksIm9zX3BhdGNoX2xldmVsIjoiMjAyNi0xMS0wMSIsInNpemUiOjEzNjUsInNoYTI1NiI6IjQzYWE4Y2E2ZGQ3OWMwOGM2MzExYzFhODZiNzNjMTZlMjM4ZTlmZWU0NzcxZTU3MWE1YmZlOGE1ZTQ4YjY5YmEiLCJ1cmwiOiJodHRwczovL2dpdGh1Yi5jb20vTWFja3RoZXJlYWxvbmVyZWFsbHkvRXh5bm9zLUxpbmVhZ2VPUy1NYWNrLVJPTS9yZWxlYXNlcy9kb3dubG9hZC90ZXN0L3Rlc3QtbWFqb3ItTkcuemlwIiwibWFqb3IiOnRydWUsImhlYWRsaW5lIjoiVGVzdCBoZWFkbGluZSJ9LHsiZmlsZW5hbWUiOiJ0ZXN0LXVwZGF0ZS1ORy56aXAiLCJ2ZXJzaW9uIjoiMjMuMiIsImRhdGV0aW1lIjoxNzk0MTAwMDAwLCJ0eXBlIjoidW5vZmZpY2lhbCIsIm9zX3Nka19sZXZlbCI6MzYsIm9zX3BhdGNoX2xldmVsIjoiMjAyNi0xMS0wMSIsInNpemUiOjEzNjUsInNoYTI1NiI6ImRiYmQwY2IyYzAxZGFiYWIzMzE1NWVkZDUwZDYxZTY4OTNmYzFjMTc4MjA3YmNlMzVlMDRkZmE1NTYwYTE5ZDUiLCJ1cmwiOiJodHRwczovL2dpdGh1Yi5jb20vTWFja3RoZXJlYWxvbmVyZWFsbHkvRXh5bm9zLUxpbmVhZ2VPUy1NYWNrLVJPTS9yZWxlYXNlcy9kb3dubG9hZC90ZXN0L3Rlc3QtdXBkYXRlLU5HLnppcCJ9XX0=",
++ "sig": "MEYCIQDaoHcbOxKsYMxpC5QhBNcxGJ0xitDTE9+L4d9knj3fzAIhAL/ojJil8bKKUdHsf7CH7VZYgGYEg/KfYN3Gix2BQ+cP"
++}
+diff --git a/schemas/org.lineageos.updater.data.source.local.UpdatesDatabase/5.json b/schemas/org.lineageos.updater.data.source.local.UpdatesDatabase/5.json
+new file mode 100644
+index 0000000..e3a9a91
+--- /dev/null
++++ b/schemas/org.lineageos.updater.data.source.local.UpdatesDatabase/5.json
+@@ -0,0 +1,128 @@
++{
++  "formatVersion": 1,
++  "database": {
++    "version": 5,
++    "identityHash": "6e5a47ab572547dab85a0896224b833e",
++    "entities": [
++      {
++        "tableName": "updates",
++        "createSql": "CREATE TABLE IF NOT EXISTS `${TABLE_NAME}` (`download_id` TEXT NOT NULL, `status` INTEGER NOT NULL, `path` TEXT, `timestamp` INTEGER NOT NULL, `type` TEXT, `version` TEXT NOT NULL, `size` INTEGER NOT NULL, `name` TEXT NOT NULL, `os_patch_level` TEXT, `os_sdk_level` INTEGER, `payload_metadata_offset` INTEGER, `payload_metadata_size` INTEGER, `payload_offset` INTEGER, `payload_size` INTEGER, `payload_properties_offset` INTEGER, `payload_properties_size` INTEGER, `download_url` TEXT, `major_upgrade` INTEGER NOT NULL DEFAULT 0, `headline` TEXT, PRIMARY KEY(`download_id`))",
++        "fields": [
++          {
++            "fieldPath": "downloadId",
++            "columnName": "download_id",
++            "affinity": "TEXT",
++            "notNull": true
++          },
++          {
++            "fieldPath": "status",
++            "columnName": "status",
++            "affinity": "INTEGER",
++            "notNull": true
++          },
++          {
++            "fieldPath": "path",
++            "columnName": "path",
++            "affinity": "TEXT"
++          },
++          {
++            "fieldPath": "timestamp",
++            "columnName": "timestamp",
++            "affinity": "INTEGER",
++            "notNull": true
++          },
++          {
++            "fieldPath": "type",
++            "columnName": "type",
++            "affinity": "TEXT"
++          },
++          {
++            "fieldPath": "version",
++            "columnName": "version",
++            "affinity": "TEXT",
++            "notNull": true
++          },
++          {
++            "fieldPath": "size",
++            "columnName": "size",
++            "affinity": "INTEGER",
++            "notNull": true
++          },
++          {
++            "fieldPath": "name",
++            "columnName": "name",
++            "affinity": "TEXT",
++            "notNull": true
++          },
++          {
++            "fieldPath": "osPatchLevel",
++            "columnName": "os_patch_level",
++            "affinity": "TEXT"
++          },
++          {
++            "fieldPath": "osSdkLevel",
++            "columnName": "os_sdk_level",
++            "affinity": "INTEGER"
++          },
++          {
++            "fieldPath": "payloadMetadataOffset",
++            "columnName": "payload_metadata_offset",
++            "affinity": "INTEGER"
++          },
++          {
++            "fieldPath": "payloadMetadataSize",
++            "columnName": "payload_metadata_size",
++            "affinity": "INTEGER"
++          },
++          {
++            "fieldPath": "payloadOffset",
++            "columnName": "payload_offset",
++            "affinity": "INTEGER"
++          },
++          {
++            "fieldPath": "payloadSize",
++            "columnName": "payload_size",
++            "affinity": "INTEGER"
++          },
++          {
++            "fieldPath": "payloadPropertiesOffset",
++            "columnName": "payload_properties_offset",
++            "affinity": "INTEGER"
++          },
++          {
++            "fieldPath": "payloadPropertiesSize",
++            "columnName": "payload_properties_size",
++            "affinity": "INTEGER"
++          },
++          {
++            "fieldPath": "downloadUrl",
++            "columnName": "download_url",
++            "affinity": "TEXT"
++          },
++          {
++            "fieldPath": "isMajorUpgrade",
++            "columnName": "major_upgrade",
++            "affinity": "INTEGER",
++            "notNull": true,
++            "defaultValue": "0"
++          },
++          {
++            "fieldPath": "headline",
++            "columnName": "headline",
++            "affinity": "TEXT"
++          }
++        ],
++        "primaryKey": {
++          "autoGenerate": false,
++          "columnNames": [
++            "download_id"
++          ]
++        }
++      }
++    ],
++    "setupQueries": [
++      "CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)",
++      "INSERT OR REPLACE INTO room_master_table (id,identity_hash) VALUES(42, '6e5a47ab572547dab85a0896224b833e')"
++    ]
++  }
++}
+\ No newline at end of file
+-- 
+2.98.0
+

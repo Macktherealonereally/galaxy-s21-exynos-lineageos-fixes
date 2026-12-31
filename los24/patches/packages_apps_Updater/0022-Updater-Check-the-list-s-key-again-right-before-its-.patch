@@ -1,0 +1,149 @@
+From bcf66652ad21185772e53ff523d3aa1db04c3f7c Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Thu, 19 Nov 2026 08:14:02 +0100
+Subject: [PATCH 22/29] Updater: Check the list's key again right before its
+ builds are stored
+
+An override document can arrive after a check stored its update list
+but before it stored the list's builds: an overlapping check fetched it
+in between. The builds of a key that had just lost the trust would then
+still be offered. So the key is checked once more right before the
+builds are stored, under the lock that checks share, and the check
+fails if it is no longer trusted. The builds of a list whose key is no
+longer trusted are now dropped under that lock too, so no check can
+store them again while they are being dropped.
+
+The emergency notice and the override document are still fetched and
+stored outside that lock; only the update list's builds are stored
+under it.
+
+Change-Id: If1c02f906fe2d1dae94afbbc01b616b06bbda9fa
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../updater/data/AppStateRepository.kt        |  4 +++
+ .../updater/data/UpdatesRepository.kt         | 34 ++++++++++++++-----
+ .../network/UpdatesNetworkDataSource.kt       | 12 +++++--
+ 3 files changed, 38 insertions(+), 12 deletions(-)
+
+diff --git a/app/src/main/java/org/lineageos/updater/data/AppStateRepository.kt b/app/src/main/java/org/lineageos/updater/data/AppStateRepository.kt
+index 8e27257..68eef4a 100644
+--- a/app/src/main/java/org/lineageos/updater/data/AppStateRepository.kt
++++ b/app/src/main/java/org/lineageos/updater/data/AppStateRepository.kt
+@@ -165,6 +165,10 @@ class AppStateRepository(context: Context) {
+     suspend fun isSignedListDistrusted(image: String, channel: Channel): Boolean =
+         appState.data.first().isDistrusted(image, channel.id)
+ 
++    /** Whether the override document in force for [image] no longer trusts [keyId]. */
++    suspend fun isKeyDistrusted(image: String, keyId: String): Boolean =
++        keyId in appState.data.first().distrustedKeys(image)
++
+     /**
+      * Remembers an accepted emergency notice or override document, with its
+      * content. Returns false, and stores nothing, when the document was
+diff --git a/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt b/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
+index a44ff1e..f4d2412 100644
+--- a/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
++++ b/app/src/main/java/org/lineageos/updater/data/UpdatesRepository.kt
+@@ -109,10 +109,17 @@ class UpdatesRepository(
+             networkDataSource.refreshEmergency()
+             appStateRepository.getEmergency()
+         }
+-        // Builds from a list whose key is no longer trusted go at once as well.
++        // Builds from a list whose key is no longer trusted go at once as well. Under
++        // the lock, so that an overlapping check can't store them again meanwhile.
+         val image = DeviceInfoUtils.image
+-        if (image != null && appStateRepository.isSignedListDistrusted(image, source.first)) {
+-            removeListedUpdates()
++        if (image != null) {
++            sourceMutex.withLock {
++                if (source() == source &&
++                    appStateRepository.isSignedListDistrusted(image, source.first)
++                ) {
++                    removeListedUpdates()
++                }
++            }
+         }
+         // Withdrawn builds go at once (a running download is stopped), whatever
+         // happens to the update list below.
+@@ -133,12 +140,8 @@ class UpdatesRepository(
+ 
+         // null = no list published yet: keep everything. An empty signed list
+         // withdraws every build it no longer lists (handled below).
+-        val networkUpdates = try {
+-            withContext(Dispatchers.IO) {
+-                networkDataSource.fetchUpdates()?.map { it.toUpdate() }?.filter {
+-                    filterUpdates(it) && emergency?.withdraws(it.downloadId) != true
+-                }
+-            }
++        val list = try {
++            withContext(Dispatchers.IO) { networkDataSource.fetchUpdates() }
+         } catch (e: UpdateCheckException) {
+             // A tester whose ID is no longer accepted loses the tester builds at once.
+             if (e.kind == UpdateCheckException.Kind.TESTER_ID_REJECTED) {
+@@ -146,6 +149,9 @@ class UpdatesRepository(
+             }
+             throw e
+         } ?: return System.currentTimeMillis()
++        val networkUpdates = list.updates.map { it.toUpdate() }.filter {
++            filterUpdates(it) && emergency?.withdraws(it.downloadId) != true
++        }
+ 
+         val networkIds = networkUpdates.map { it.downloadId }.toSet()
+ 
+@@ -154,6 +160,16 @@ class UpdatesRepository(
+                 Log.i(TAG, "Channel or tester ID changed during the check, dropping its result")
+                 return null
+             }
++            // An overlapping check may have stored an override document since
++            // this list was accepted. If that took the trust from the list's key,
++            // the other check drops that key's builds; they must not come back here.
++            if (appStateRepository.isKeyDistrusted(list.image, list.keyId)) {
++                throw UpdateCheckException(
++                    UpdateCheckException.Kind.VERIFICATION_FAILED,
++                    "List ${list.image}/${source.first.id} (key ${list.keyId}) lost the trust " +
++                            "during the check, not used",
++                )
++            }
+ 
+             if (notify) {
+                 networkUpdates.filter { it.downloadId !in localUpdates }.maxByOrNull { it.timestamp }
+diff --git a/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt b/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt
+index 5e9b147..7147833 100644
+--- a/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt
++++ b/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt
+@@ -43,6 +43,9 @@ class UpdateCheckException(val kind: Kind, message: String, cause: Throwable? =
+     }
+ }
+ 
++/** The entries of an accepted update list, and the key that signed it. */
++class SignedUpdates(val image: String, val keyId: String, val updates: List<NetworkUpdate>)
++
+ /**
+  * Fetches the signed documents for this build's image: the update list of the
+  * selected channel, the emergency notice and the override document. Only
+@@ -69,8 +72,11 @@ class UpdatesNetworkDataSource(
+         SignedListVerifier(TrustedKeys.overrideForBuild(DeviceInfoUtils.isDebuggable))
+     }
+ 
+-    /** Returns the verified entries, or null when no list is published for this image. */
+-    suspend fun fetchUpdates(): List<NetworkUpdate>? {
++    /**
++     * Returns the verified entries and the key that signed them, or null when no
++     * list is published for this image.
++     */
++    suspend fun fetchUpdates(): SignedUpdates? {
+         val channel = userPreferencesRepository.getChannel()
+         val image = image()
+         val url = UpdateSources.listUrl(baseUrl(channel), image, channel)
+@@ -113,7 +119,7 @@ class UpdatesNetworkDataSource(
+             )
+         }
+         Log.i(TAG, "Accepted list $image/${channel.id} seq ${list.seq} (key ${list.keyId})")
+-        return list.updates.map { it.toNetworkUpdate() }
++        return SignedUpdates(image, list.keyId, list.updates.map { it.toNetworkUpdate() })
+     }
+ 
+     /**
+-- 
+2.98.0
+

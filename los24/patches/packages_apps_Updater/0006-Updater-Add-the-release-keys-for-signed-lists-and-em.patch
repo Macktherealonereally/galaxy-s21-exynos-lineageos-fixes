@@ -1,0 +1,50 @@
+From 0db3ee7398c2db16cd1e6e215149dd22ceba3f7f Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Thu, 12 Nov 2026 17:21:28 +0100
+Subject: [PATCH 06/29] Updater: Add the release keys for signed lists and
+ emergency notices
+
+Trust the two project keys (current and next) that sign the update
+lists, and the separate key that signs emergency notices.
+Until now both release lists were empty, so release builds accepted
+no list and no notice at all.
+
+Change-Id: Ia737e4733797289f7eff9eea15e57d75407a5c2f
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../org/lineageos/updater/signedlist/TrustedKeys.kt  | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt b/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt
+index b34026d..0ee9f50 100644
+--- a/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt
++++ b/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt
+@@ -25,6 +25,14 @@ object TrustedKeys {
+     /** Keys trusted on every build. */
+     val release: List<TrustedKey> = listOf(
+         // BEGIN RELEASE KEYS
++        TrustedKey(
++            "meta-2026a",
++            "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE+QxnZSfM1mJR791FNgEFQdDGALQSy88fsAXgz89gEhe4YoMcCJ6D1gpCqQm6vidC8Nvo2SUXWDSKWjDoHOe9tA==",
++        ),
++        TrustedKey(
++            "meta-2026b",
++            "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEpY4sbpFfQnZL94H6LnIIfy2GVpn5QhCFkOBLASom8bCJC0yzchgUsBqWFuYqNPosp+OMyph+0hDF7slZCvxQuw==",
++        ),
+         // END RELEASE KEYS
+     )
+ 
+@@ -52,6 +60,10 @@ object TrustedKeys {
+      */
+     val emergencyRelease: List<TrustedKey> = listOf(
+         // BEGIN EMERGENCY RELEASE KEYS
++        TrustedKey(
++            "emergency-2026a",
++            "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEBr4rVPZoC3HpQ3g8uRpDBF4vwGffaQUkWHx27YUxTY5qP2Sp1FhnDmC9t4hpwonNrgyOR0TmI64OEX+nwYm3kw==",
++        ),
+         // END EMERGENCY RELEASE KEYS
+     )
+ 
+-- 
+2.98.0
+

@@ -1,0 +1,181 @@
+From b36dd04bd708191f5e0ef94f63aa55d80c29b297 Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Fri, 13 Nov 2026 17:24:25 +0100
+Subject: [PATCH 13/29] Updater: Keep test-key builds locked unless a test
+ server is set
+
+The AOSP test key unlocked the updater on every debuggable build.
+That is what anyone gets who builds this source without keys of
+their own, so the commonest foreign build was not locked.
+
+Accept the test key only while lineage.updater.test_base_uri names a
+usable test server, which is honored on debuggable builds only. Such
+a build then fetches its lists from that server and not from the
+project. The property can change at runtime, so the lock follows it;
+the trust store is still read once.
+
+Change-Id: Ica2833472ef6538c92bd2dc145d982e28cb2ea0a
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ README.md                                     |  6 +++--
+ .../updater/deviceinfo/DeviceInfoUtils.kt     | 27 ++++++++++++++-----
+ .../updater/signedlist/TrustedKeys.kt         | 18 ++++++++-----
+ .../updater/signedlist/ReleaseKeyLockTest.kt  | 22 +++++++--------
+ 4 files changed, 47 insertions(+), 26 deletions(-)
+
+diff --git a/README.md b/README.md
+index f55b14a..aa5901c 100644
+--- a/README.md
++++ b/README.md
+@@ -98,8 +98,10 @@ Building your own
+ -----------------
+ The app only works on a build whose OTA trust store
+ (`/system/etc/security/otacerts.zip`) holds a certificate listed in
+-`TrustedKeys.releaseCerts` (SHA-256 of the DER certificate; on debuggable
+-builds the AOSP test key counts too). On any other build it sends no request,
++`TrustedKeys.releaseCerts` (SHA-256 of the DER certificate). The AOSP test
++key, which every build without own keys is signed with, only counts on a
++debuggable build while `lineage.updater.test_base_uri` points it at a test
++server. On any other build it sends no request,
+ schedules no background check and refuses to download or install, and it says
+ so on the main screen and once in a notification. A ROM that someone else
+ builds from this source therefore never fetches this project's builds.
+diff --git a/app/src/main/java/org/lineageos/updater/deviceinfo/DeviceInfoUtils.kt b/app/src/main/java/org/lineageos/updater/deviceinfo/DeviceInfoUtils.kt
+index 57a1656..b9724b2 100644
+--- a/app/src/main/java/org/lineageos/updater/deviceinfo/DeviceInfoUtils.kt
++++ b/app/src/main/java/org/lineageos/updater/deviceinfo/DeviceInfoUtils.kt
+@@ -7,6 +7,7 @@ package org.lineageos.updater.deviceinfo
+ 
+ import android.os.Build
+ import android.os.SystemProperties
++import org.lineageos.updater.signedlist.DownloadChecks
+ import org.lineageos.updater.signedlist.TrustedKeys
+ import org.lineageos.updater.signedlist.UpdateSources
+ import java.io.File
+@@ -67,13 +68,11 @@ object DeviceInfoUtils : SettingsLibDeviceInfoUtils() {
+     @JvmStatic
+     val isDebuggable: Boolean = SystemProperties.getBoolean(PROP_DEBUGGABLE, false)
+ 
+-    /**
+-     * True when this build's OTA trust store holds none of the project's
+-     * release certificates: someone else made it, so the updater stays off.
+-     */
+-    @JvmStatic
+-    val isUpdaterLocked: Boolean =
+-        !TrustedKeys.trustsOtaCerts(File(TrustedKeys.OTA_CERTS), isDebuggable)
++    // The OTA trust store only changes with an update, so it is read once.
++    private val trustsOtaCerts =
++        TrustedKeys.trustsOtaCerts(File(TrustedKeys.OTA_CERTS), testServer = false)
++    private val trustsOtaCertsWithTestServer =
++        TrustedKeys.trustsOtaCerts(File(TrustedKeys.OTA_CERTS), testServer = true)
+ 
+     // Mutable at runtime
+     @JvmStatic
+@@ -89,6 +88,20 @@ object DeviceInfoUtils : SettingsLibDeviceInfoUtils() {
+         get() = SystemProperties.getBoolean(PROP_UPDATE_RECOVERY, false)
+         set(value) = SystemProperties.set(PROP_UPDATE_RECOVERY, value.toString())
+ 
++    /**
++     * True when this build's OTA trust store holds none of the project's
++     * release certificates: someone else made it, so the updater stays off.
++     * A build signed with the AOSP test key is only let in while a test
++     * server is set ([testBaseUri]), so it never uses the project's channel.
++     */
++    @JvmStatic
++    val isUpdaterLocked: Boolean
++        get() = if (DownloadChecks.testOrigin() != null) {
++            !trustsOtaCertsWithTestServer
++        } else {
++            !trustsOtaCerts
++        }
++
+     /**
+      * Base URL of a local test server for update lists. Only honored on
+      * debuggable builds; lists from it must still be signed.
+diff --git a/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt b/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt
+index 0b3232c..f08e8e8 100644
+--- a/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt
++++ b/app/src/main/java/org/lineageos/updater/signedlist/TrustedKeys.kt
+@@ -95,7 +95,11 @@ object TrustedKeys {
+         // END RELEASE CERTS
+     )
+ 
+-    /** The AOSP test key's certificate, only trusted on debuggable builds. */
++    /**
++     * The AOSP test key's certificate. Everyone who builds without keys of
++     * their own signs with it, so it only counts on a debuggable build that
++     * is pointed at a test server.
++     */
+     val developmentCerts: List<String> = listOf(
+         "a40da80a59d170caa950cf15c18c454d47a39b26989d8b640ecd745ba71bf5dc",
+     )
+@@ -104,12 +108,14 @@ object TrustedKeys {
+     const val OTA_CERTS = "/system/etc/security/otacerts.zip"
+ 
+     /**
+-     * Whether [otacerts] holds one of the trusted certificates. A missing,
+-     * unreadable or empty file counts as no match, and so does an entry that
+-     * is not a certificate (the check stops there).
++     * Whether [otacerts] holds one of the trusted certificates: a release
++     * certificate, or with [testServer] (a debuggable build that fetches its
++     * lists from a test server) also the AOSP test key. A missing, unreadable
++     * or empty file counts as no match, and so does an entry that is not a
++     * certificate (the check stops there).
+      */
+-    fun trustsOtaCerts(otacerts: File, debuggable: Boolean): Boolean {
+-        val trusted = if (debuggable) releaseCerts + developmentCerts else releaseCerts
++    fun trustsOtaCerts(otacerts: File, testServer: Boolean): Boolean {
++        val trusted = if (testServer) releaseCerts + developmentCerts else releaseCerts
+         return try {
+             ZipFile(otacerts).use { zip ->
+                 val factory = CertificateFactory.getInstance("X.509")
+diff --git a/app/src/test/java/org/lineageos/updater/signedlist/ReleaseKeyLockTest.kt b/app/src/test/java/org/lineageos/updater/signedlist/ReleaseKeyLockTest.kt
+index f410446..5f31b88 100644
+--- a/app/src/test/java/org/lineageos/updater/signedlist/ReleaseKeyLockTest.kt
++++ b/app/src/test/java/org/lineageos/updater/signedlist/ReleaseKeyLockTest.kt
+@@ -32,31 +32,31 @@ class ReleaseKeyLockTest {
+     @Test
+     fun releaseCertUnlocks() {
+         val release = store("release.zip")
+-        assertTrue(TrustedKeys.trustsOtaCerts(release, debuggable = false))
+-        assertTrue(TrustedKeys.trustsOtaCerts(release, debuggable = true))
++        assertTrue(TrustedKeys.trustsOtaCerts(release, testServer = false))
++        assertTrue(TrustedKeys.trustsOtaCerts(release, testServer = true))
+     }
+ 
+     @Test
+     fun otherCertLocks() {
+         val other = store("other.zip")
+-        assertFalse(TrustedKeys.trustsOtaCerts(other, debuggable = false))
+-        assertFalse(TrustedKeys.trustsOtaCerts(other, debuggable = true))
++        assertFalse(TrustedKeys.trustsOtaCerts(other, testServer = false))
++        assertFalse(TrustedKeys.trustsOtaCerts(other, testServer = true))
+     }
+ 
+     @Test
+-    fun testKeyOnlyUnlocksDebuggableBuilds() {
++    fun testKeyOnlyUnlocksWithATestServer() {
+         val testKey = store("testkey.zip")
+-        assertTrue(TrustedKeys.trustsOtaCerts(testKey, debuggable = true))
+-        assertFalse(TrustedKeys.trustsOtaCerts(testKey, debuggable = false))
++        assertTrue(TrustedKeys.trustsOtaCerts(testKey, testServer = true))
++        assertFalse(TrustedKeys.trustsOtaCerts(testKey, testServer = false))
+     }
+ 
+     @Test
+     fun emptyOrUnreadableStoreLocks() {
+-        assertFalse(TrustedKeys.trustsOtaCerts(store("empty.zip"), debuggable = true))
+-        assertFalse(TrustedKeys.trustsOtaCerts(store("not-a-cert.zip"), debuggable = true))
+-        assertFalse(TrustedKeys.trustsOtaCerts(File(tmp.root, "missing.zip"), debuggable = true))
++        assertFalse(TrustedKeys.trustsOtaCerts(store("empty.zip"), testServer = true))
++        assertFalse(TrustedKeys.trustsOtaCerts(store("not-a-cert.zip"), testServer = true))
++        assertFalse(TrustedKeys.trustsOtaCerts(File(tmp.root, "missing.zip"), testServer = true))
+         val notAZip = tmp.newFile("not-a-zip.zip").apply { writeText("not a zip") }
+-        assertFalse(TrustedKeys.trustsOtaCerts(notAZip, debuggable = true))
++        assertFalse(TrustedKeys.trustsOtaCerts(notAZip, testServer = true))
+     }
+ 
+     @Test
+-- 
+2.98.0
+

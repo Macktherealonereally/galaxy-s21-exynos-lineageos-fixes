@@ -1,0 +1,151 @@
+From 4b788939db93a57015a4c07f444e769be0ff9d18 Mon Sep 17 00:00:00 2001
+From: Mack <macdev@mackthessd.org>
+Date: Sat, 14 Nov 2026 08:15:27 +0100
+Subject: [PATCH 16/29] Updater: Don't use documents from a key that is no
+ longer trusted
+
+A check that started before an override document arrived could still
+store its update list or notice afterwards, signed by a key the
+override had just taken the trust from. Refuse it at the point of
+storing, and tell the caller: an update list that was not stored fails
+the check, so its builds are never offered, and a notice that was not
+stored is logged as such. The same now applies to a list that an
+overlapping check already replaced with a newer one. Override documents
+are exempt: their keys cannot be distrusted.
+
+Change-Id: Iabec15114ba5190ed19bb9d483723d1d6a382f3d
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ .../updater/data/AppStateRepository.kt        | 32 +++++++++++++++++--
+ .../network/UpdatesNetworkDataSource.kt       | 22 ++++++++++---
+ 2 files changed, 47 insertions(+), 7 deletions(-)
+
+diff --git a/app/src/main/java/org/lineageos/updater/data/AppStateRepository.kt b/app/src/main/java/org/lineageos/updater/data/AppStateRepository.kt
+index 91b2a07..8e27257 100644
+--- a/app/src/main/java/org/lineageos/updater/data/AppStateRepository.kt
++++ b/app/src/main/java/org/lineageos/updater/data/AppStateRepository.kt
+@@ -109,6 +109,11 @@ class AppStateRepository(context: Context) {
+         )
+     }
+ 
++    /**
++     * Remembers an accepted update list. Returns false, and stores nothing,
++     * when the list was overtaken while it was being checked: the caller must
++     * not use it either.
++     */
+     suspend fun setSignedListAccepted(
+         image: String,
+         channel: String,
+@@ -117,8 +122,12 @@ class AppStateRepository(context: Context) {
+         payloadSha256: String,
+         issuedAt: Long,
+         expiresAt: Long,
+-    ) {
++    ): Boolean {
++        var stored = false
+         appState.edit { preferences ->
++            // A check that began before an override document arrived may still
++            // come here with a list from a key that is no longer trusted.
++            if (keyId in preferences.distrustedKeys(image)) return@edit
+             // Two checks can overlap; never go back to the older list.
+             if (!preferences.isDistrusted(image, channel) &&
+                 seq < (preferences[seqKey(image, channel)] ?: 0)
+@@ -131,7 +140,9 @@ class AppStateRepository(context: Context) {
+             preferences[listExpiresAtKey] = expiresAt
+             val highest = preferences[highestIssuedAtKey] ?: 0
+             if (issuedAt > highest) preferences[highestIssuedAtKey] = issuedAt
++            stored = true
+         }
++        return stored
+     }
+ 
+     /**
+@@ -156,10 +167,23 @@ class AppStateRepository(context: Context) {
+ 
+     /**
+      * Remembers an accepted emergency notice or override document, with its
+-     * content.
++     * content. Returns false, and stores nothing, when the document was
++     * overtaken while it was being checked.
+      */
+-    suspend fun setSignedDocumentAccepted(image: String, name: String, document: SignedDocument<*>) {
++    suspend fun setSignedDocumentAccepted(
++        image: String,
++        name: String,
++        document: SignedDocument<*>,
++    ): Boolean {
++        var stored = false
+         appState.edit { preferences ->
++            // As for update lists: nothing from a key that is no longer trusted.
++            // Override documents are exempt, their keys cannot be distrusted.
++            if (name != UpdateSources.OVERRIDE_NAME &&
++                document.keyId in preferences.distrustedKeys(image)
++            ) {
++                return@edit
++            }
+             if (!preferences.isDistrusted(image, name) &&
+                 document.seq < (preferences[seqKey(image, name)] ?: 0)
+             ) {
+@@ -171,7 +195,9 @@ class AppStateRepository(context: Context) {
+             preferences[payloadKey(image, name)] = document.payload
+             val highest = preferences[highestIssuedAtKey] ?: 0
+             if (document.issuedAt > highest) preferences[highestIssuedAtKey] = document.issuedAt
++            stored = true
+         }
++        return stored
+     }
+ 
+     /** The stored content of the document [name], unless its key is no longer trusted. */
+diff --git a/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt b/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt
+index 77bb22f..5e9b147 100644
+--- a/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt
++++ b/app/src/main/java/org/lineageos/updater/data/source/network/UpdatesNetworkDataSource.kt
+@@ -100,11 +100,19 @@ class UpdatesNetworkDataSource(
+                 e,
+             )
+         }
+-        Log.i(TAG, "Accepted list $image/${channel.id} seq ${list.seq} (key ${list.keyId})")
+-        appStateRepository.setSignedListAccepted(
++        val stored = appStateRepository.setSignedListAccepted(
+             image, channel.id, list.keyId, list.seq, list.payloadSha256, list.issuedAt,
+             list.expiresAt,
+         )
++        if (!stored) {
++            // Its key lost the trust, or a newer list came in, while this one
++            // was being checked. Its builds must not be offered.
++            throw UpdateCheckException(
++                UpdateCheckException.Kind.VERIFICATION_FAILED,
++                "List from $url seq ${list.seq} (key ${list.keyId}) was overtaken, not used",
++            )
++        }
++        Log.i(TAG, "Accepted list $image/${channel.id} seq ${list.seq} (key ${list.keyId})")
+         return list.updates.map { it.toNetworkUpdate() }
+     }
+ 
+@@ -123,7 +131,10 @@ class UpdatesNetworkDataSource(
+             val notice = emergencyVerifier.verifyEmergency(
+                 body, expectation(image, Channel.STABLE, name)
+             )
+-            appStateRepository.setSignedDocumentAccepted(image, name, notice)
++            if (!appStateRepository.setSignedDocumentAccepted(image, name, notice)) {
++                Log.w(TAG, "Emergency notice $image seq ${notice.seq} was overtaken, not stored")
++                return
++            }
+             Log.i(TAG, "Accepted emergency notice $image seq ${notice.seq} (key ${notice.keyId})")
+         } catch (e: SignedListException) {
+             Log.w(TAG, "Ignoring emergency notice: ${e.reason} ${e.message}")
+@@ -149,7 +160,10 @@ class UpdatesNetworkDataSource(
+             val document = overrideVerifier.verifyOverride(
+                 body, expectation(image, Channel.STABLE, name)
+             )
+-            appStateRepository.setSignedDocumentAccepted(image, name, document)
++            if (!appStateRepository.setSignedDocumentAccepted(image, name, document)) {
++                Log.w(TAG, "Override document $image seq ${document.seq} was overtaken, not stored")
++                return
++            }
+             Log.i(
+                 TAG,
+                 "Accepted override document $image seq ${document.seq} (key ${document.keyId}), " +
+-- 
+2.98.0
+
