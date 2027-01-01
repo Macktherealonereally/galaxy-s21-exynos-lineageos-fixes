@@ -1,15 +1,15 @@
-# LineageOS 24 for the Galaxy S21 Exynos (o1s): source of build 20261231
+# LineageOS 24 for the Galaxy S21 Exynos (o1s): source of build 20270101
 
-Everything needed to rebuild `lineage-24.0-20261231` (NG, MTG and AMTG) for the SM-G991B.
+Everything needed to rebuild `lineage-24.0-20270101` (NG, MTG and AMTG) for the SM-G991B.
 
 | | |
 |---|---|
-| `lineage-24.0-20261231.xml` | The full manifest: all 1261 projects, pinned to what the release was built from |
+| `lineage-24.0-20270101.xml` | The full manifest: all 1261 projects, pinned to what the release was built from |
 | `patches/` | Our changes to projects we have no fork of. Each folder has a `BASE` file: project, start commit, resulting git tree |
 | `apply-patches.sh` | Applies the patches and checks every result against that git tree |
 | `vendor_o1s-fonts/` | Optional fonts (Inter and Manrope, OFL-1.1), copied to `vendor/o1s-fonts` by the script |
 
-Projects we do have a fork of carry the tag `lineage-24.0-20261231`: device, common, kernel, `hardware/samsung`,
+Projects we do have a fork of carry the tag `lineage-24.0-20270101`: device, common, kernel, `hardware/samsung`,
 `lineage-sdk`, Settings, SetupWizard, Aperture, `vendor/mack-apps` and `vendor/amtg`.
 
 ## Get the source
@@ -18,8 +18,8 @@ You need the [normal LineageOS build setup](https://wiki.lineageos.org/devices/)
 
 ```bash
 repo init -u https://github.com/LineageOS/android.git -b lineage-24.0 --git-lfs -g default,gapps
-cp lineage-24.0-20261231.xml .repo/manifests/
-repo init -m lineage-24.0-20261231.xml
+cp lineage-24.0-20270101.xml .repo/manifests/
+repo init -m lineage-24.0-20270101.xml
 repo sync -c -j4
 /path/to/this/folder/apply-patches.sh "$PWD"
 ```
@@ -49,7 +49,21 @@ ours without formatting data.
 Google's apps are not part of this source. `vendor/gapps` comes from MindTheGapps, and `vendor/amtg` only has the
 makefiles and a script with pinned checksums.
 
-## Fixes that are new in this version
+## Security fixes that are new in this version
+
+All in the kernel, backported from 5.10.y because 5.4 gets no more updates (last release 5.4.302, December 2025):
+
+| CVE | Name | Commits |
+|---|---|---|
+| CVE-2026-43499 | GhostLock | `rtmutex: Use waiter::task ...`, `locking/rtmutex: Skip remove_waiter() ...` |
+| CVE-2026-43284 | Dirty Frag | `xfrm: esp: avoid in-place decrypt ...`, `xfrm: esp: restore combined single-frag length gate` |
+| CVE-2026-46300 | Fragnesia | `net: skbuff: preserve shared-frag marker ...`, `net: skbuff: propagate shared-frag marker ...` |
+| CVE-2026-99288 | NoisyTCP | `inet: reject unhashed sockets ...`, `net: restore refcount ordering ...` |
+
+If you maintain another 5.4 kernel: 5.4 adds pages to UDP packets in `ip_append_page()`, so the Dirty Frag fix has to set
+the shared-frag marker there, as in the 5.10.y version.
+
+## Fixes from the version before (20261231)
 
 - **4:2:2 videos kept the decoder busy** (`patches/hardware_samsung_slsi-linaro_codec2`): the chip decodes 4:2:2 (HEVC,
   VP9), but codec2 has no colour format for the result and retried forever. It now refuses these videos.

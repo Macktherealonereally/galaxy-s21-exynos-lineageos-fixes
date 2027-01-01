@@ -159,7 +159,7 @@
   <project name="LineageOS/android_hardware_qcom_thermal" path="hardware/qcom-caf/thermal-legacy-um" revision="07a34951c4a85be57bacf6041d6e84f65f22b866" groups="lanai-vendor,qcom" />
   <project name="LineageOS/android_hardware_qcom_wlan" path="hardware/qcom/wlan" revision="4110d72de3eaee4c1091ba17af8b52449acb62a6" groups="pdk-qcom,qcom,qcom_wlan" />
   <project name="LineageOS/android_hardware_qcom_wlan" path="hardware/qcom-caf/wlan" revision="fdffc7b6c9bf385f529182f61be3fa46c5304731" groups="kaanapali-wlan,qcom" />
-  <project name="Macktherealonereally/android_hardware_samsung" path="hardware/samsung" remote="github" revision="refs/tags/lineage-24.0-20261231" groups="local::o1s-24" />
+  <project name="Macktherealonereally/android_hardware_samsung" path="hardware/samsung" remote="github" revision="refs/tags/lineage-24.0-20270101" groups="local::o1s-24" />
   <project name="LineageOS/android_hardware_samsung_slsi-linaro_codec2" path="hardware/samsung_slsi-linaro/codec2" revision="8d7023886d2db0da61ebdad5011c66e6c7083cd8" groups="local::o1s-24" />
   <project name="LineageOS/android_hardware_samsung_slsi-linaro_config" path="hardware/samsung_slsi-linaro/config" revision="9e84f1f50e6cbdbd8109eef064d2e80374a1c2cb" groups="local::o1s-24" />
   <project name="LineageOS/android_hardware_samsung_slsi-linaro_exynos" path="hardware/samsung_slsi-linaro/exynos" remote="github" revision="5790b0e47df8e09eaf45017517842c44427a6286" groups="local::o1s-24" />
@@ -171,8 +171,8 @@
   <project name="LineageOS/android_hardware_st_nfc" path="hardware/st/nfc" revision="7cf8d50bd425329cff555fe94dd64b20c89ad18a" groups="pdk" />
   <project name="LineageOS/android_kernel_configs" path="kernel/configs" revision="200b3987b78fc25015bf826b281f0c3851daf146" groups="pdk,vts" />
   <project name="LineageOS/android_libcore" path="libcore" revision="13a47e53a9ac5072e65580636d4d002935e80294" groups="pdk,sysui-studio" />
-  <project name="Macktherealonereally/android_lineage-sdk" path="lineage-sdk" remote="github" revision="refs/tags/lineage-24.0-20261231" groups="local::o1s-24" />
-  <project name="Macktherealonereally/android_packages_apps_Aperture" path="packages/apps/Aperture" revision="refs/tags/lineage-24.0-20261231" remote="github" />
+  <project name="Macktherealonereally/android_lineage-sdk" path="lineage-sdk" remote="github" revision="refs/tags/lineage-24.0-20270101" groups="local::o1s-24" />
+  <project name="Macktherealonereally/android_packages_apps_Aperture" path="packages/apps/Aperture" revision="refs/tags/lineage-24.0-20270101" remote="github" />
   <project name="LineageOS/android_packages_apps_AudioFX" path="packages/apps/AudioFX" revision="45ee08da9b2b486b711223c465ff291b9e8537fc" />
   <project name="LineageOS/android_packages_apps_Backgrounds" path="packages/apps/Backgrounds" revision="b087d2df6601aa25939e654028321bb59857d12e" />
   <project name="LineageOS/android_packages_apps_Camelot" path="packages/apps/Camelot" revision="d272dd46cb4b9444d5e2a8473989284e827a5891" />
@@ -203,9 +203,9 @@
   <project name="LineageOS/android_packages_apps_Profiles" path="packages/apps/Profiles" revision="ccdf31e57ee92f0d482fd2e8e2fede8871ca32d1" />
   <project name="LineageOS/android_packages_apps_Recorder" path="packages/apps/Recorder" revision="28c19e7e57839cb28c924b2bea9f34846966e6ca" />
   <project name="LineageOS/android_packages_apps_Seedvault" path="packages/apps/Seedvault" revision="cd6ab3fa1631d8c230b16a66239faca1e370b27e" />
-  <project name="Macktherealonereally/android_packages_apps_Settings" path="packages/apps/Settings" remote="github" revision="refs/tags/lineage-24.0-20261231" groups="local::o1s-24" />
+  <project name="Macktherealonereally/android_packages_apps_Settings" path="packages/apps/Settings" remote="github" revision="refs/tags/lineage-24.0-20270101" groups="local::o1s-24" />
   <project name="LineageOS/android_packages_apps_SettingsIntelligence" path="packages/apps/SettingsIntelligence" revision="cd1325fdb721479d6936b3b045a13107584fd134" groups="pdk-fs" />
-  <project name="Macktherealonereally/android_packages_apps_SetupWizard" path="packages/apps/SetupWizard" revision="refs/tags/lineage-24.0-20261231" remote="github" />
+  <project name="Macktherealonereally/android_packages_apps_SetupWizard" path="packages/apps/SetupWizard" revision="refs/tags/lineage-24.0-20270101" remote="github" />
   <project name="LineageOS/android_packages_apps_SimpleDeviceConfig" path="packages/apps/SimpleDeviceConfig" revision="a3f56e8b82558fecbea96137c092f22b051199ad" />
   <project name="LineageOS/android_packages_apps_SimpleSettingsConfig" path="packages/apps/SimpleSettingsConfig" revision="4e6f18165761c7833967597bfe02d0f43273f91a" />
   <project name="LineageOS/android_packages_apps_Stk" path="packages/apps/Stk" revision="e151371efea4f06f1ef54f0bbf58524d76c84c88" groups="apps_stk,pdk-fs" />
@@ -368,8 +368,8 @@
   <project name="device/google/sdv_display_safety" remote="aosp" revision="0971a46741bd2931c8c506e0afe950348af7c1d4" groups="pdk,swcar" />
   <project name="device/google/trout" remote="aosp" revision="26ebd2c5706f28ec3a925b3b7f133a7b575abded" groups="device,pdk" />
   <project name="device/sample" remote="aosp" revision="035858697891c2e1079255ef33656663618037a1" groups="pdk" />
-  <project name="Macktherealonereally/android_device_samsung_o1s" path="device/samsung/o1s" remote="github" revision="refs/tags/lineage-24.0-20261231" groups="local::o1s-24" />
-  <project name="Macktherealonereally/android_device_samsung_universal2100-common" path="device/samsung/universal2100-common" remote="github" revision="refs/tags/lineage-24.0-20261231" groups="local::o1s-24" />
+  <project name="Macktherealonereally/android_device_samsung_o1s" path="device/samsung/o1s" remote="github" revision="refs/tags/lineage-24.0-20270101" groups="local::o1s-24" />
+  <project name="Macktherealonereally/android_device_samsung_universal2100-common" path="device/samsung/universal2100-common" remote="github" revision="refs/tags/lineage-24.0-20270101" groups="local::o1s-24" />
   <project name="kernel/prebuilts/6.1/arm64" remote="aosp" revision="bfb3baed33d4497416d6f77fc015d71f726b838d" groups="pdk" />
   <project name="kernel/prebuilts/6.1/x86-64" path="kernel/prebuilts/6.1/x86_64" remote="aosp" revision="f1a9310e363d905f5587fa58925a1059af58cc01" groups="pdk" />
   <project name="kernel/prebuilts/6.12/arm64" remote="aosp" revision="318576752b27af3d328e6deb5e6aa29b08f762c9" groups="pdk" />
@@ -394,7 +394,7 @@
   <project name="kernel/prebuilts/mainline/arm64" remote="aosp" revision="49cdfc22db6be7a55ae951e522d5ecadf6293a90" groups="pdk" />
   <project name="kernel/prebuilts/mainline/x86-64" path="kernel/prebuilts/mainline/x86_64" remote="aosp" revision="51a4241eb8c63ce034bfcd798d8dff8eaa8325d0" groups="pdk" />
   <project name="kernel/tests" remote="aosp" revision="bbc501af326dc8351cd6a6fa9efadcbce649d46f" groups="pdk,vts" />
-  <project name="Macktherealonereally/android_kernel_samsung_universal2100" path="kernel/samsung/universal2100" remote="github" revision="refs/tags/lineage-24.0-20261231" groups="local::o1s-24" />
+  <project name="Macktherealonereally/android_kernel_samsung_universal2100" path="kernel/samsung/universal2100" remote="github" revision="refs/tags/lineage-24.0-20270101" groups="local::o1s-24" />
   <project name="openeuicc" path="packages/apps/OpenEUICC" remote="estkme" revision="2cbd7a1b3f2482003ace1583b64abf4015283e5a" groups="local::o1s-24" sync-s="true" />
   <project name="platform/bootable/libbootloader" path="bootable/libbootloader" remote="aosp" revision="b8c945e55a2e47eaa698f5f916c004bd83bcb811" groups="pdk,vts" />
   <project name="platform/build/blueprint" path="build/blueprint" remote="aosp" revision="7f2058de8155b05ea3c3f8317d33bfe732cacf8b" groups="pdk,tradefed" />
@@ -1292,9 +1292,9 @@
   <project name="trusty/vendor/google/aosp" remote="aosp" revision="93e3ca36bc59e5d357b226e4e5254f8e478213f2" groups="pdk,trusty">
     <copyfile src="lk_inc.mk" dest="lk_inc.mk" />
   </project>
-  <project name="Macktherealonereally/vendor_mack-apps" path="vendor/mack-apps" remote="github" revision="refs/tags/lineage-24.0-20261231" groups="local::o1s-24" />
+  <project name="Macktherealonereally/vendor_mack-apps" path="vendor/mack-apps" remote="github" revision="refs/tags/lineage-24.0-20270101" groups="local::o1s-24" />
   <project name="Macktherealonereally/proprietary_vendor_samsung_o1s" path="vendor/samsung/o1s" remote="github" revision="b5bc7445aad7040b8e9e580afc77315c77e79583" groups="local::o1s-24" />
   <project name="Macktherealonereally/proprietary_vendor_samsung_universal2100-common" path="vendor/samsung/universal2100-common" remote="github" revision="2a4dedf11953afdd180ac769b433e112bcedbaef" groups="local::o1s-24" />
   <project name="vendor_gapps" path="vendor/gapps" remote="mtg" revision="bfa45ac32a845d5fa429e652bcd7f97cb9154527" groups="notdefault,gapps" />
-  <project name="Macktherealonereally/vendor_amtg" path="vendor/amtg" remote="github" revision="refs/tags/lineage-24.0-20261231" groups="notdefault,gapps" />
+  <project name="Macktherealonereally/vendor_amtg" path="vendor/amtg" remote="github" revision="refs/tags/lineage-24.0-20270101" groups="notdefault,gapps" />
 </manifest>
